@@ -141,7 +141,11 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 	if callback {
 		h.Filter, h.Query = prev.Filter, prev.Query
 	}
+	// Only source tabs may reuse recent index metadata. Refresh, previews
+	// and all selection/submission paths always perform fresh checks.
+	d.allowCache = callback && strings.HasPrefix(req.Text, "/history ")
 	reply, reset := d.command(ctx, j, req.Text)
+	d.allowCache = false
 	selecting := reset
 	if selecting && prev.MessageID != "" && prev.Until >= time.Now().Unix() {
 		h.Filter, h.Query = prev.Filter, prev.Query
@@ -279,7 +283,12 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 					}
 				}
 			}
+			started := time.Now()
 			reset, err := j.receivePrivate(ctx, req, l.sendPrivate, d, l.writeCard)
+			if m.Type == cardEvent {
+				ts, _ := strconv.ParseInt(m.Timestamp, 10, 64)
+				log.Printf("卡片回调到处理 %dms，处理耗时 %dms", started.UnixMilli()-ts, time.Since(started).Milliseconds())
+			}
 			if err != nil {
 				return err
 			}

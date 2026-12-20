@@ -22,20 +22,15 @@ type cardActions struct {
 	MessageID     string
 	Page          int
 	Filter, Query string
-	Tabs          map[string]string
 }
 
 func (c *cardActions) button(label, cmd string, primary bool) component {
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	token := hex.EncodeToString(nonce[:])
-	// Keep source tabs usable across rapid consecutive clicks on this message.
-	if strings.HasPrefix(cmd, "/history ") {
-		if old := c.Tabs[cmd]; old != "" {
-			token = old
-		}
-		c.Tabs[cmd] = token
-	}
+	// Each rendered view owns a fresh set of tokens. The private loop
+	// serializes updates, so queued clicks from the previous view cannot
+	// trigger another patch, even when the CLI delivers them late.
 	c.Commands[token] = cmd
 	style := "default"
 	if primary {
@@ -56,14 +51,17 @@ func (p historyPage) card(actions *cardActions) (string, error) {
 	actions.Until = time.Now().Add(30 * time.Minute).Unix()
 	actions.Commands = map[string]string{}
 	actions.Page, actions.Filter, actions.Query = p.Page, p.Filter, p.Query
-	if actions.Tabs == nil {
-		actions.Tabs = map[string]string{}
-	}
 	labels := []string{"全部", "桌面", "CLI", "飞书"}
 	filters := []string{"all", "desktop", "cli", "private"}
 	var buttons []component
 	for i, f := range filters {
-		buttons = append(buttons, actions.button(labels[i], "/history "+f, p.Filter == f))
+		selected := p.Filter == f && p.Query == ""
+		btn := actions.button(labels[i], "/history "+f, selected)
+		if selected && p.Page == 1 {
+			btn["disabled"] = true
+			btn["disabled_tips"] = plain("已是当前分类，请使用下方刷新")
+		}
+		buttons = append(buttons, btn)
 	}
 	els := []component{columns(buttons...)}
 	if len(p.Rows) == 0 {
@@ -152,6 +150,9 @@ func (h *privateHistory) callback(l *lark, m incoming, since int64) (request, bo
 	}
 	cmd := h.Actions.Commands[v.Token]
 	if cmd == "" || h.Actions.Until < time.Now().Unix() {
+		return request{}, false
+	}
+	if h.Actions.Page == 1 && h.Actions.Query == "" && cmd == "/history "+h.Actions.Filter {
 		return request{}, false
 	}
 	h.Actions.MessageID = m.ID

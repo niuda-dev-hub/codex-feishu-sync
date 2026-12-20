@@ -154,7 +154,9 @@ func TestOneHistoryMessage(t *testing.T) {
 	j.Private = &privateHistory{}
 	l := lark{binding: j.Binding}
 	cwd := t.TempDir()
+	reads := 0
 	d := directory{list: func(context.Context, string) ([]appserver.Entry, error) {
+		reads++
 		var rows []appserver.Entry
 		for n := 1; n <= 6; n++ {
 			rows = append(rows, appserver.Entry{ID: fmt.Sprint(n), Source: "CLI", Status: "idle", CWD: cwd})
@@ -205,11 +207,24 @@ func TestOneHistoryMessage(t *testing.T) {
 		t.Fatal("button missing", cmd)
 		return ""
 	}
+	previous := j.Private.Actions.Commands
 	tok := click("/history cli")
-	if j.Private.Actions.Commands[tok] != "/history cli" {
-		t.Fatal("lost tab")
+	for token, cmd := range previous {
+		m := incoming{ID: "om_test", Type: cardEvent, Timestamp: "10", EventID: "delayed", ActionTag: "button", CardOperator: "owner", ActionValue: fmt.Sprintf(`{"history_action":"%s"}`, token)}
+		if _, ok := j.Private.callback(&l, m, 1); ok {
+			t.Fatal("queued action replayed", cmd)
+		}
+	}
+	if j.Private.Actions.Commands[tok] != "" {
+		t.Fatal("old tab remains active")
+	}
+	if reads != 1 {
+		t.Fatal("unexpected index read", reads)
 	}
 	click("/page 2")
+	if reads != 2 {
+		t.Fatal("page should load fresh data")
+	}
 	click("/info 5")
 	click("/page 2")
 	if d.page.Page != 2 || d.page.Filter != "cli" {

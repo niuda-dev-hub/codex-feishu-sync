@@ -166,10 +166,13 @@ func (p historyPage) text() string {
 }
 
 type directory struct {
-	path     string
-	list     func(context.Context, string) ([]appserver.Entry, error)
-	page     *historyPage
-	canEnter bool
+	path       string
+	list       func(context.Context, string) ([]appserver.Entry, error)
+	page       *historyPage
+	canEnter   bool
+	cached     []appserver.Entry
+	validUntil time.Time
+	allowCache bool
 }
 
 func (d *directory) refresh(ctx context.Context, j *journal) ([]historyRow, error) {
@@ -177,10 +180,16 @@ func (d *directory) refresh(ctx context.Context, j *journal) ([]historyRow, erro
 	if err != nil {
 		return nil, err
 	}
+	if d.allowCache && time.Now().Before(d.validUntil) {
+		return j.Private.refresh(d.cached, group), nil
+	}
+	d.validUntil = time.Time{}
 	entries, err := d.list(ctx, d.path)
 	if err != nil {
 		return nil, err
 	}
+	d.cached = entries
+	d.validUntil = time.Now().Add(15 * time.Second)
 	return j.Private.refresh(entries, group), nil
 }
 
