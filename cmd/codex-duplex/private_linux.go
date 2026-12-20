@@ -16,7 +16,7 @@ import (
 )
 
 const menuEvent = "application.bot.menu_v6"
-const helpText = `直接发文字即可继续当前对话。已有会话沿用原目录和权限，其他客户端可见，审批请在原客户端处理。
+const helpText = `直接发文字即可继续当前对话。已有会话沿用原目录和权限，其他客户端可见，默认在原客户端审批。
 
 /history　查看桌面、CLI 和飞书会话
 /search 关键词　搜索标题和工作目录
@@ -27,6 +27,7 @@ const helpText = `直接发文字即可继续当前对话。已有会话沿用�
 /back　返回上一个会话
 /new　新建独立只读私聊
 /status　查看状态和排队数量
+/approvals　审批记录与开关（仅共享会话）
 /queue　查看排队任务和任务编号
 /cancel 任务编号　撤回未提交消息
 /pause　暂停私聊提交，已提交任务继续
@@ -37,6 +38,7 @@ const helpText = `直接发文字即可继续当前对话。已有会话沿用�
 type privateThread struct{ ID, Title, Cursor string }
 type privateHistory struct {
 	Paused        bool
+	Approval      approvalState
 	Threads       []privateThread
 	Current       int
 	Previous      int
@@ -77,6 +79,8 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		return helpText, false
 	}
 	switch fields[0] {
+	case "/approvals":
+		return h.approvalCommand(fields), false
 	case "/queue", "/cancel", "/pause", "/resume":
 		return j.queueCommand(fields), false
 	case "/new", "/use":
@@ -94,6 +98,7 @@ func (j *journal) privateCommand(text string) (string, bool) {
 			h.Threads[h.Current-1].Cursor = j.Cursor
 		}
 		if next != h.Current {
+			h.Approval.EnabledThread = ""
 			h.Previous = h.Current
 			h.HasPrevious = true
 		}
@@ -104,7 +109,7 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		}
 		j.Cursor = h.Threads[next-1].Cursor
 		if e, ok := h.shared(next); ok {
-			return fmt.Sprintf("已选中 %d · %s\n%s · %s\n%s\n消息会进入原会话，沿用原权限。运行中会排队，审批请在原客户端处理。", next, h.Threads[next-1].Title, e.Source, stateLabel(e.Status), e.CWD), true
+			return fmt.Sprintf("已选中 %d · %s\n%s · %s\n%s\n消息会进入原会话，沿用原权限。运行中会排队，默认在原客户端审批。", next, h.Threads[next-1].Title, e.Source, stateLabel(e.Status), e.CWD), true
 		}
 		return fmt.Sprintf("已切换至会话 %d · %s", next, h.Threads[next-1].Title), true
 	case "/status":
@@ -128,6 +133,9 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		mode := "独立私聊 · 只读工作区"
 		if _, ok := h.shared(h.Current); ok {
 			mode = "共享会话 · 沿用原权限"
+			if h.Approval.EnabledThread != "" {
+				mode += " · 私聊审批已开启"
+			}
 		}
 		if e, ok := h.shared(h.Current); ok && h.Review[e.ID] {
 			state += " · 权限待核对"
@@ -258,6 +266,23 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 		j.Initialized = true
 	}
 	h := j.Private
+	desk := &approvalDesk{cards: map[*appserver.Approval]*approvalCard{}, write: l.writeCard}
+	// Retire any orphan cards on the first pass and retry failed edits.
+	defer func() {
+		if len(h.Approval.Open) == 0 {
+			return
+		}
+		cleanup, stop := context.WithTimeout(context.Background(), 4*time.Second)
+		defer stop()
+		for id := range h.Approval.Open {
+			if cleanup.Err() != nil {
+				break
+			}
+			if err := desk.retire(cleanup, j, id, "桥接已停止，请在原客户端核对。"); err != nil {
+				break
+			}
+		}
+	}()
 	ctx, cancel := context.WithCancel(ctx)
 	inbox := make(chan incoming, 32)
 	d := &directory{path: path, list: appserver.Catalog}
@@ -276,9 +301,21 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 	defer func() { cancel(); <-stopped; <-stopped; <-stopped }()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
+	maintenance := time.NewTicker(time.Minute)
+	defer maintenance.Stop()
 	since := time.Now().UnixMilli()
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := desk.sync(ctx, j, s); err != nil {
+			return err
+		}
 		select {
+		case <-maintenance.C:
+			continue
+		case <-s.ApprovalUpdates():
+			continue
 		case <-ctx.Done():
 			return nil
 		case err := <-stopped:
@@ -290,6 +327,13 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 		case m := <-inbox:
 			req, ok := l.privateInput(m, since)
 			if m.Type == cardEvent {
+				handled, err := desk.click(ctx, j, l, s, m, since)
+				if err != nil {
+					return err
+				}
+				if handled {
+					continue
+				}
 				req, ok = h.callback(l, m, since)
 			}
 			if !ok {
@@ -416,6 +460,11 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			closeSession()
 			timer.Reset(8 * time.Second)
 			continue
+		}
+		if !collecting && j.canApprove() {
+			if err := s.FollowApprovals(ctx, j.AwaitTurn); err != nil {
+				log.Print("审批订阅未确认，保留原客户端处理")
+			}
 		}
 		if collecting && j.AwaitTurn == "" {
 			// Close any read-only reader and repeat the normal permission checks

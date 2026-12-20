@@ -9,14 +9,17 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Session grants a narrower API than Client. It cannot attach to a second
-// thread, answer server requests or change the daemon's permission settings.
+// Session is bound to one thread. Only shared sessions may answer an
+// explicitly tracked approval for their own acknowledged turn.
 type Session struct {
-	client    *Client
-	id        string
-	changed   chan struct{}
-	private   bool
-	sharedCWD string
+	client     *Client
+	id         string
+	changed    chan struct{}
+	private    bool
+	sharedCWD  string
+	approvals  *approvalBook
+	submitted  string
+	subscribed bool
 }
 
 type access uint8
@@ -84,7 +87,10 @@ func connect(ctx context.Context, path, id string, mode access) (*Session, error
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Client{ctx: ctx, cancel: cancel, stdin: sessionSocket{ws, id, mode}, pending: make(map[string]chan rpcResult), done: make(chan struct{})}
 	s := &Session{client: c, id: id, changed: make(chan struct{}, 1), private: mode == privateAccess}
-	go readObserver(ws, c, id, s.changed)
+	if mode == sharedAccess {
+		s.approvals = newApprovalBook(id)
+	}
+	go readObserver(ws, c, id, s.changed, s.approvals)
 	_, err = s.call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "codex-feishu-duplex", "version": "0.2.0"}})
 	if err == nil {
 		err = c.Notify("initialized", map[string]any{})
@@ -167,6 +173,9 @@ func (s *Session) Submit(ctx context.Context, text string) (string, error) {
 	}
 	if err == nil && id == "" {
 		err = errors.New("missing turn acknowledgement")
+	}
+	if err == nil && s.approvals != nil {
+		s.submitted = id
 	}
 	return id, err
 }

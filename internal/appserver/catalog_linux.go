@@ -137,6 +137,7 @@ func OpenShared(ctx context.Context, path, id, cwd string, resume bool) (*Sessio
 			if err != nil {
 				return nil, ErrPolicy
 			}
+			s.subscribed = true
 			if !policy.matches(raw, id, cwd) {
 				return nil, ErrPolicy
 			}

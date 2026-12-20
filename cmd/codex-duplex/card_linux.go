@@ -218,7 +218,7 @@ func (l *lark) writeCard(ctx context.Context, key, id, card string) (string, err
 		}
 	}
 	if err != nil || json.Unmarshal(data, &result) != nil || !result.OK {
-		return "", errors.New("历史卡片操作未确认")
+		return "", errors.New("私聊卡片操作未确认")
 	}
 	if id == "" {
 		id = result.Data.ID
