@@ -2,6 +2,10 @@
 
 Codex Feishu Sync 是一个可单独安装的 Codex 插件与本地 Go 桥接服务。它为每个 Codex thread 绑定一个飞书群，在 Codex 与飞书之间同步可见消息、运行状态、工具输出和需要人工处理的审批或问题。所有 Codex thread 通过 `thread_id` 独立路由；内部推理不会转发。
 
+## Linux 双向联调（第二阶段）
+
+[专用测试群使用说明](docs/duplex.md)介绍如何用 `codex-duplex` 连接已有 App Server。只支持显式绑定一个测试会话与一个私有群，默认前台运行 15 分钟。该入口使用独立的 lark-cli 配置，不需要运行旧版 setup 或安装系统服务。
+
 ## Linux 只读验证（第一阶段）
 
 已有 Codex App Server 的机器可单独使用 `codex-observe`。需要 Go 1.24 或更高版本。下文的桥接服务安装步骤会启用其他功能，**只读验证请跳过安装和服务配置**。
@@ -26,7 +30,7 @@ go run ./cmd/codex-observe -thread '<thread-id>' -duration 30s
 
 - 支持飞书和 Lark，使用官方 Go Channel SDK 建立 WebSocket 长连接。
 - 支持 Codex CLI 和可由本机 App Server 列出的 VS Code 会话。
-- 每个 thread 可自动创建私有群，也可手动绑定已有群；群在会话结束后保留。
+- 新配置默认关闭自动建群，可显式开启为每个 thread 创建私有群，也可手动绑定已有群；群在会话结束后保留。
 - 飞书消息发送到对应 thread；忙碌时排队，`/interrupt <指令>` 请求中断当前轮次并优先提交该指令。若当前轮次编号暂不可用，指令仍会优先排队，并在群里明确提示无法立即中断。
 - 飞书卡片可通过或拒绝工具审批；Codex 的问题可在对应群里用自由文本回答。
 - 同步助手消息、用户消息、计划更新和状态；可配置工具输出范围：`conversation_status`、`with_tools`、`all_visible`；发送时机：`after_turn`、`streaming`。
@@ -78,7 +82,7 @@ codex-feishu diagnose
 codex-feishu bind --thread <thread_id> --chat <chat_id>
 ```
 
-不自动建群时，把 `setup` 中的自动建群选项设为 `no`，之后用此命令绑定。`chat_id` 可从飞书群详情或开发者工具中获取。
+不自动建群时，保留 `setup` 中的自动建群选项为 `no`，之后用此命令绑定。`chat_id` 可从飞书群详情或开发者工具中获取。
 
 ## 配置与数据
 

@@ -80,6 +80,10 @@ func (s observerSocket) Write(data []byte) (int, error) {
 	default:
 		return 0, errors.New("operation blocked on observer socket")
 	}
+	return writeFrame(s.Conn, data)
+}
+
+func writeFrame(s *websocket.Conn, data []byte) (int, error) {
 	if err := s.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		return 0, err
 	}
@@ -92,20 +96,10 @@ func (s observerSocket) Write(data []byte) (int, error) {
 // Observe lists indexed interactive threads once, or watches one explicit ID
 // until ctx expires. It never attaches to a thread or handles approvals.
 func Observe(ctx context.Context, path, id string, emit func(ThreadSummary) error) error {
-	d := websocket.Dialer{
-		HandshakeTimeout: 5 * time.Second,
-		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return dialLocal(ctx, path)
-		},
-	}
-	ws, resp, err := d.DialContext(ctx, "ws://localhost/", nil)
+	ws, err := openSocket(ctx, path)
 	if err != nil {
-		if resp != nil {
-			resp.Body.Close()
-		}
-		return fmt.Errorf("connect to local App Server: %w", err)
+		return err
 	}
-	ws.SetReadLimit(32 << 20)
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Client{
 		ctx: ctx, cancel: cancel, stdin: observerSocket{ws},
@@ -223,4 +217,22 @@ func watchStatus(ctx context.Context, call observerCall, id string, changed, don
 		case <-changed:
 		}
 	}
+}
+
+func openSocket(ctx context.Context, path string) (*websocket.Conn, error) {
+	d := websocket.Dialer{
+		HandshakeTimeout: 5 * time.Second,
+		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialLocal(ctx, path)
+		},
+	}
+	ws, resp, err := d.DialContext(ctx, "ws://localhost/", nil)
+	if err != nil {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return nil, fmt.Errorf("connect to local App Server: %w", err)
+	}
+	ws.SetReadLimit(32 << 20)
+	return ws, nil
 }

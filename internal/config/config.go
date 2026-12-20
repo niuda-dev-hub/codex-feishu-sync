@@ -42,7 +42,7 @@ func Defaults() Config {
 		SyncLevel:       ConversationStatus,
 		SendTiming:      AfterTurn,
 		Marketplace:     "codex-feishu-sync",
-		AutoCreateGroup: true,
+		AutoCreateGroup: false,
 	}
 }
 

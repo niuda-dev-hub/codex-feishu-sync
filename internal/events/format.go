@@ -55,7 +55,7 @@ func TurnStatus(status string) string {
 	case "completed":
 		return "任务已完成。"
 	case "interrupted":
-		return "任务已中断。"
+		return "会话已中断，后台命令可能仍在运行。"
 	case "failed":
 		return fmt.Sprintf("任务失败：%s", status)
 	default:

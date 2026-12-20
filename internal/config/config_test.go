@@ -4,6 +4,9 @@ import "testing"
 
 func TestDefaultsUseVisibleConversationAndTurnCompletion(t *testing.T) {
 	cfg := Defaults()
+	if cfg.AutoCreateGroup {
+		t.Fatal("automatic group creation must be opt-in")
+	}
 	if cfg.SyncLevel != ConversationStatus {
 		t.Fatalf("SyncLevel = %q, want %q", cfg.SyncLevel, ConversationStatus)
 	}

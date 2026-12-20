@@ -123,7 +123,7 @@ func setup() error {
 	if err != nil {
 		return err
 	}
-	cfg.AutoCreateGroup = !strings.EqualFold(autoGroups, "no")
+	cfg.AutoCreateGroup = strings.EqualFold(autoGroups, "yes")
 	if err := cfg.Validate(); err != nil {
 		return err
 	}

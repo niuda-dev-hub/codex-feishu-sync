@@ -166,3 +166,44 @@ func TestObserverDisconnect(t *testing.T) {
 		t.Fatal("expected prompt disconnect", err)
 	}
 }
+
+func TestBoundSession(t *testing.T) {
+	path := mockObserver(t, func(ws *websocket.Conn) {
+		expectRPC(t, ws, "thread/read", `{"thread":{"id":"a","status":{"type":"idle"}}}`)
+		expectRPC(t, ws, "thread/turns/list", `{"data":[{"id":"old","status":"completed","items":[]}]}`)
+		ws.WriteMessage(websocket.TextMessage, []byte(`{"id":101,"method":"item/commandExecution/requestApproval"}`))
+		p := expectRPC(t, ws, "turn/start", `{"turn":{"id":"new"}}`)
+		var params struct {
+			ThreadID string
+			Input    []struct{ Text string }
+		}
+		if json.Unmarshal([]byte(p), &params) != nil || params.ThreadID != "a" || len(params.Input) != 1 || params.Input[0].Text != "hello" {
+			t.Error("wrong request")
+		}
+		if _, _, err := ws.ReadMessage(); err == nil {
+			t.Error("unexpected write")
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	s, err := ConnectSession(ctx, path, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if status, err := s.Status(ctx); err != nil || status != "idle" {
+		t.Fatal(err)
+	}
+	if turns, _, err := s.Page(ctx, ""); err != nil || len(turns) != 1 || turns[0].ID != "old" {
+		t.Fatal(err)
+	}
+	if _, err := s.client.StartTurn(ctx, "b", "no"); err == nil {
+		t.Fatal("wrong thread allowed")
+	}
+	if err := s.client.InterruptTurn(ctx, "a", "old"); err == nil {
+		t.Fatal("interrupt allowed")
+	}
+	if id, err := s.Submit(ctx, "hello"); err != nil || id != "new" {
+		t.Fatal(id, err)
+	}
+}
