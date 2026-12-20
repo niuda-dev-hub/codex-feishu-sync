@@ -105,7 +105,7 @@ func (h *privateHistory) refresh(entries []appserver.Entry, group string) []hist
 			h.Shared[e.ID] = e
 			t.Title = clipped(e.Name, 56)
 			if t.Title == "" {
-				t.Title = filepath.Base(e.CWD) + " · " + time.Unix(e.Updated, 0).Format("01-02 15:04")
+				t.Title = filepath.Base(e.CWD)
 			}
 		} else {
 			e.Source = "飞书"
@@ -166,9 +166,10 @@ func (p historyPage) text() string {
 }
 
 type directory struct {
-	path string
-	list func(context.Context, string) ([]appserver.Entry, error)
-	page *historyPage
+	path     string
+	list     func(context.Context, string) ([]appserver.Entry, error)
+	page     *historyPage
+	canEnter bool
 }
 
 func (d *directory) refresh(ctx context.Context, j *journal) ([]historyRow, error) {
@@ -284,6 +285,7 @@ func (d *directory) command(ctx context.Context, j *journal, text string) (strin
 				return info + "\n无法进入，当前选择不变。", false
 			}
 			if f[0] == "/info" || f[0] == "/recent" {
+				d.canEnter = row.Block == "" && !row.Current
 				return info + "\n\n" + d.recent(ctx, h.Threads[n-1].ID, row.CWD, f[0] == "/info"), false
 			}
 			if wasShared && old.CWD != row.CWD {

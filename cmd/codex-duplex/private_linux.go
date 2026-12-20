@@ -121,14 +121,12 @@ func (j *journal) privateCommand(text string) (string, bool) {
 			mode = "共享会话 · 沿用原权限"
 		}
 		return fmt.Sprintf("%s\n%s · 排队 %d 条\n%s", name, state, len(j.Queue), mode), false
-	case "/expired":
-		return "卡片已过期，请重新打开历史会话。", false
 	default:
 		return helpText, false
 	}
 }
 
-func (j *journal) receivePrivate(ctx context.Context, req request, send sender, d *directory, sendCard sender) (bool, error) {
+func (j *journal) receivePrivate(ctx context.Context, req request, send sender, d *directory, writeCard cardWriter) (bool, error) {
 	if j.Seen[req.ID] {
 		return false, nil
 	}
@@ -136,25 +134,69 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 		return false, j.enqueue(req)
 	}
 	d.page = nil
+	d.canEnter = false
+	h := j.Private
+	callback := strings.HasPrefix(req.ID, "card:")
+	prev := h.Actions
+	if callback {
+		h.Filter, h.Query = prev.Filter, prev.Query
+	}
 	reply, reset := d.command(ctx, j, req.Text)
+	selecting := reset
+	if selecting && prev.MessageID != "" && prev.Until >= time.Now().Unix() {
+		h.Filter, h.Query = prev.Filter, prev.Query
+		d.command(ctx, j, fmt.Sprintf("/page %d", max(1, prev.Page)))
+	}
 	var card string
-	if d.page != nil && sendCard != nil {
-		var err error
-		card, err = d.page.card(&j.Private.Actions)
+	var err error
+	next := prev
+	if prev.Until < time.Now().Unix() {
+		next = cardActions{}
+	}
+	if writeCard != nil {
+		switch {
+		case d.page != nil:
+			card, err = d.page.card(&next)
+		case callback && strings.HasPrefix(req.Text, "/info "):
+			n := parseNumber(strings.Fields(req.Text))
+			next.Until = time.Now().Add(30 * time.Minute).Unix()
+			card, err = next.summaryCard(n, reply, d.canEnter)
+		}
 		if err != nil {
 			return false, err
 		}
 	}
 	j.Seen[req.ID] = true
+	// Save the choice before acknowledging it. Keep the previous buttons live
+	// until the API confirms the replacement.
 	if err := j.save(); err != nil {
 		return false, err
 	}
 	key := sha256.Sum256([]byte("private:" + req.ID))
 	if card != "" {
-		if err := sendCard(ctx, fmt.Sprintf("%x", key[:16]), card); err == nil {
-			return reset, nil
+		id, err := writeCard(ctx, fmt.Sprintf("%x", key[:16]), next.MessageID, card)
+		if err == nil {
+			next.MessageID = id
+			h.Actions = next
+			if err := j.save(); err != nil {
+				return false, err
+			}
+			if !selecting {
+				return reset, nil
+			}
+		} else {
+			log.Print("历史卡片操作未确认")
+			if next.MessageID != "" {
+				// Allow an explicit menu reopen to recover a recalled card.
+				h.Actions = cardActions{}
+				if err := j.save(); err != nil {
+					return false, err
+				}
+				if !selecting {
+					reply = "卡片更新未确认，请重新打开历史会话。"
+				}
+			}
 		}
-		log.Print("历史卡片发送未确认，使用文字列表")
 	}
 	if err := send(ctx, fmt.Sprintf("t%x", key[:16]), reply); err != nil {
 		log.Print("私聊菜单回复未确认，可重新点击")
@@ -237,7 +279,7 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 					}
 				}
 			}
-			reset, err := j.receivePrivate(ctx, req, l.sendPrivate, d, l.sendCard)
+			reset, err := j.receivePrivate(ctx, req, l.sendPrivate, d, l.writeCard)
 			if err != nil {
 				return err
 			}

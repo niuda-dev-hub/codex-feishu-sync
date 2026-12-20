@@ -106,7 +106,7 @@ func TestCardActions(t *testing.T) {
 	if token == "" {
 		t.Fatal("no action")
 	}
-	m := incoming{Type: cardEvent, EventID: "event", CardOperator: "owner", Timestamp: "10", ActionTag: "button", ActionValue: fmt.Sprintf(`{"history_action":"%s"}`, token)}
+	m := incoming{ID: "message", Type: cardEvent, EventID: "event", CardOperator: "owner", Timestamp: "10", ActionTag: "button", ActionValue: fmt.Sprintf(`{"history_action":"%s"}`, token)}
 	if req, ok := h.callback(&l, m, 1); !ok || req.Text != "/use 4" {
 		t.Fatal(req)
 	}
@@ -116,7 +116,7 @@ func TestCardActions(t *testing.T) {
 	}
 	m.CardOperator = "owner"
 	h.Actions.Until = time.Now().Unix() - 5
-	if req, _ := h.callback(&l, m, 1); req.Text != "/expired" {
+	if _, ok := h.callback(&l, m, 1); ok {
 		t.Fatal("stale action")
 	}
 }
@@ -142,5 +142,95 @@ func TestPrivateHistoryPagination(t *testing.T) {
 	p := makePage(rows, "cli", "", 3)
 	if p.Count != 9 || len(p.Rows) != 1 || p.Rows[0].Number != 9 {
 		t.Fatal(p)
+	}
+}
+
+func TestOneHistoryMessage(t *testing.T) {
+	j, err := openJournal(filepath.Join(t.TempDir(), "private"), binding{"app", "chat", "owner", "dm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.lock.Close()
+	j.Private = &privateHistory{}
+	l := lark{binding: j.Binding}
+	cwd := t.TempDir()
+	d := directory{list: func(context.Context, string) ([]appserver.Entry, error) {
+		var rows []appserver.Entry
+		for n := 1; n <= 6; n++ {
+			rows = append(rows, appserver.Entry{ID: fmt.Sprint(n), Source: "CLI", Status: "idle", CWD: cwd})
+		}
+		return rows, nil
+	}}
+	var creates, updates, texts int
+	fail := false
+	write := func(ctx context.Context, key, id, body string) (string, error) {
+		if !json.Valid([]byte(body)) || len(body) > 30000 {
+			t.Fatal("invalid card")
+		}
+		if id == "" {
+			creates++
+		} else if id == "om_test" {
+			updates++
+		} else {
+			t.Fatal("wrong target")
+		}
+		if fail {
+			return "", fmt.Errorf("unavailable")
+		}
+		return "om_test", nil
+	}
+	send := func(context.Context, string, string) error { texts++; return nil }
+	run := func(r request) {
+		if _, err := j.receivePrivate(t.Context(), r, send, &d, write); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(request{"menu:1", "/history"})
+	seq := 0
+	click := func(cmd string) string {
+		seq++
+		for tok, action := range j.Private.Actions.Commands {
+			if action != cmd {
+				continue
+			}
+			m := incoming{ID: "om_test", Type: cardEvent, Timestamp: "10", EventID: fmt.Sprint(seq), ActionTag: "button", CardOperator: "owner", ActionValue: fmt.Sprintf(`{"history_action":"%s"}`, tok)}
+			req, ok := j.Private.callback(&l, m, 1)
+			if !ok {
+				t.Fatal("rejected", cmd)
+			}
+			run(req)
+			run(req)
+			return tok
+		}
+		t.Fatal("button missing", cmd)
+		return ""
+	}
+	tok := click("/history cli")
+	if j.Private.Actions.Commands[tok] != "/history cli" {
+		t.Fatal("lost tab")
+	}
+	click("/page 2")
+	click("/info 5")
+	click("/page 2")
+	if d.page.Page != 2 || d.page.Filter != "cli" {
+		t.Fatal("lost list position")
+	}
+	click("/use 5")
+	if j.Private.Current != 5 || creates != 1 || updates != 5 || texts != 1 {
+		t.Fatal(creates, updates, texts)
+	}
+	run(request{"menu:2", "/history"})
+	if creates != 1 || updates != 6 {
+		t.Fatal("menu sent duplicate")
+	}
+	fail = true
+	click("/page 1")
+	if creates != 1 || texts != 2 || j.Private.Actions.MessageID != "" {
+		t.Fatal("bad recovery")
+	}
+	fail = false
+	run(request{"menu:3", "/history"})
+	if creates != 2 {
+		t.Fatal("no recovery")
 	}
 }

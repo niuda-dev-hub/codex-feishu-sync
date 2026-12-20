@@ -17,14 +17,25 @@ const cardEvent = "card.action.trigger"
 type component map[string]any
 
 type cardActions struct {
-	Until    int64
-	Commands map[string]string
+	Until         int64
+	Commands      map[string]string
+	MessageID     string
+	Page          int
+	Filter, Query string
+	Tabs          map[string]string
 }
 
 func (c *cardActions) button(label, cmd string, primary bool) component {
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	token := hex.EncodeToString(nonce[:])
+	// Keep source tabs usable across rapid consecutive clicks on this message.
+	if strings.HasPrefix(cmd, "/history ") {
+		if old := c.Tabs[cmd]; old != "" {
+			token = old
+		}
+		c.Tabs[cmd] = token
+	}
 	c.Commands[token] = cmd
 	style := "default"
 	if primary {
@@ -44,6 +55,10 @@ func columns(items ...component) component {
 func (p historyPage) card(actions *cardActions) (string, error) {
 	actions.Until = time.Now().Add(30 * time.Minute).Unix()
 	actions.Commands = map[string]string{}
+	actions.Page, actions.Filter, actions.Query = p.Page, p.Filter, p.Query
+	if actions.Tabs == nil {
+		actions.Tabs = map[string]string{}
+	}
 	labels := []string{"全部", "桌面", "CLI", "飞书"}
 	filters := []string{"all", "desktop", "cli", "private"}
 	var buttons []component
@@ -51,38 +66,72 @@ func (p historyPage) card(actions *cardActions) (string, error) {
 		buttons = append(buttons, actions.button(labels[i], "/history "+f, p.Filter == f))
 	}
 	els := []component{columns(buttons...)}
+	if len(p.Rows) == 0 {
+		els = append(els, component{"tag": "div", "text": plain("没有匹配的会话。")})
+	}
 	for _, r := range p.Rows {
 		title := plain(fmt.Sprintf("%d　%s", r.Number, r.Title))
 		title["lines"] = 2
-		details := plain(r.detail())
-		details["text_size"] = "notation"
-		details["text_color"] = "grey"
-		body := []component{{"tag": "div", "text": title}, {"tag": "div", "text": details}}
-		if r.Block == "" {
-			body = append(body, columns(actions.button("摘要", fmt.Sprintf("/info %d", r.Number), false),
-				actions.button("进入会话", fmt.Sprintf("/use %d", r.Number), false)))
+		bg := "grey-50"
+		if r.Current {
+			bg = "green-50"
+			title["text_color"] = "green"
+			title["content"] = "当前 · " + title["content"].(string)
 		}
-		els = append(els, component{"tag": "column_set", "background_style": "grey-50", "columns": []component{
-			{"tag": "column", "width": "weighted", "weight": 1, "padding": "8px", "elements": body},
-		}})
+		state := r.State
+		if r.Block != "" {
+			state = r.Block
+		}
+		if p.Filter == "all" {
+			state = r.Source + " · " + state
+		}
+		if r.Updated != 0 {
+			state += " · " + time.Unix(r.Updated, 0).Format("01-02 15:04")
+		}
+		meta := plain(state)
+		meta["text_size"] = "notation"
+		meta["text_color"] = "grey"
+		cols := []component{{"tag": "column", "width": "weighted", "weight": 1, "vertical_spacing": "4px", "padding": "8px", "elements": []component{{"tag": "div", "text": title}, {"tag": "div", "text": meta}}}}
+		if r.Block == "" {
+			add := func(label, cmd string) {
+				btn := actions.button(label, fmt.Sprintf("%s %d", cmd, r.Number), false)
+				btn["width"] = "default"
+				cols = append(cols, component{"tag": "column", "width": "auto", "vertical_align": "center", "padding": "4px", "elements": []component{btn}})
+			}
+			add("摘要", "/info")
+			if !r.Current {
+				add("进入", "/use")
+			}
+		}
+		els = append(els, component{"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "4px", "background_style": bg, "columns": cols})
 	}
 	var nav []component
 	if p.Page > 1 {
 		nav = append(nav, actions.button("上一页", fmt.Sprintf("/page %d", p.Page-1), false))
 	}
+	nav = append(nav, actions.button("刷新", fmt.Sprintf("/page %d", p.Page), false))
 	if p.Page < p.Pages {
 		nav = append(nav, actions.button("下一页", fmt.Sprintf("/page %d", p.Page+1), false))
 	}
-	if len(nav) > 0 {
-		els = append(els, columns(nav...))
-	}
-	els = append(els, component{"tag": "div", "text": plain("/use 编号 继续原权限会话 · /search 关键词")})
+	els = append(els, columns(nav...))
 	subtitle := fmt.Sprintf("第 %d/%d 页 · 共 %d 条", p.Page, p.Pages, p.Count)
 	if p.Query != "" {
 		subtitle += " · " + p.Query
 	}
+	return renderCard("历史会话", subtitle, els)
+}
+
+func (c *cardActions) summaryCard(n int, text string, canEnter bool) (string, error) {
+	c.Commands = map[string]string{}
+	nav := []component{c.button("返回列表", fmt.Sprintf("/page %d", max(1, c.Page)), false)}
+	if canEnter {
+		nav = append(nav, c.button("进入会话", fmt.Sprintf("/use %d", n), true))
+	}
+	return renderCard("会话摘要", fmt.Sprintf("编号 %d · 进入后沿用原权限", n), []component{{"tag": "div", "text": plain(text)}, columns(nav...)})
+}
+func renderCard(title, subtitle string, els []component) (string, error) {
 	raw, err := json.Marshal(component{"schema": "2.0", "config": component{"update_multi": true, "enable_forward": false, "width_mode": "default"},
-		"header": component{"title": plain("历史会话"), "subtitle": plain(subtitle), "template": "blue"},
+		"header": component{"title": plain(title), "subtitle": plain(subtitle), "template": "blue"},
 		"body":   component{"direction": "vertical", "elements": els}})
 	return string(raw), err
 }
@@ -98,25 +147,50 @@ func (h *privateHistory) callback(l *lark, m incoming, since int64) (request, bo
 	if json.Unmarshal([]byte(m.ActionValue), &v) != nil || v.Token == "" {
 		return request{}, false
 	}
+	if m.ID == "" || (h.Actions.MessageID != "" && m.ID != h.Actions.MessageID) {
+		return request{}, false
+	}
 	cmd := h.Actions.Commands[v.Token]
 	if cmd == "" || h.Actions.Until < time.Now().Unix() {
-		cmd = "/expired"
+		return request{}, false
 	}
+	h.Actions.MessageID = m.ID
 	return request{"card:" + m.EventID, cmd}, true
 }
 
-func (l *lark) sendCard(ctx context.Context, key, card string) error {
+type cardWriter func(ctx context.Context, key, id, card string) (string, error)
+
+// The only patch targets are a bot send receipt or an authenticated callback
+// with a matching private action. Keep card content out of process arguments.
+func (l *lark) writeCard(ctx context.Context, key, id, card string) (string, error) {
 	if err := l.verifyProfile(ctx); err != nil {
-		return err
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := l.command(ctx, "im", "+messages-send", "--as", "bot", "--user-id", l.Owner, "--idempotency-key", key, "--msg-type", "interactive", "--content", "-")
+	args := []string{"im", "+messages-send", "--as", "bot", "--user-id", l.Owner, "--idempotency-key", key, "--msg-type", "interactive", "--content", "-"}
+	if id != "" {
+		args = []string{"im", "messages", "patch", "--as", "bot", "--message-id", id, "--data", "-"}
+		data, err := json.Marshal(map[string]string{"content": card})
+		if err != nil {
+			return "", err
+		}
+		card = string(data)
+	}
+	cmd := l.command(ctx, args...)
 	cmd.Stdin = strings.NewReader(card)
 	data, err := cmd.Output()
-	var result struct{ OK bool }
-	if err != nil || json.Unmarshal(data, &result) != nil || !result.OK {
-		return errors.New("历史卡片发送未确认")
+	var result struct {
+		OK   bool
+		Data struct {
+			ID string `json:"message_id"`
+		}
 	}
-	return nil
+	if err != nil || json.Unmarshal(data, &result) != nil || !result.OK {
+		return "", errors.New("历史卡片操作未确认")
+	}
+	if id == "" {
+		id = result.Data.ID
+	}
+	return id, nil
 }
