@@ -18,6 +18,7 @@ import (
 const menuEvent = "application.bot.menu_v6"
 const helpText = `直接发文字即可继续当前对话。已有会话沿用原目录和权限，其他客户端可见，默认在原客户端审批。
 
+/menu　打开命令菜单
 /history　查看桌面、CLI 和飞书会话
 /search 关键词　搜索标题和工作目录
 /info 2　查看第 2 号会话摘要
@@ -58,7 +59,7 @@ func (l *lark) privateInput(m incoming, since int64) (request, bool) {
 		if err != nil || ts < since || m.AppID != l.App || m.Operator != l.Owner || m.EventID == "" {
 			return request{}, false
 		}
-		command := map[string]string{"codex_new": "/new", "codex_history": "/history", "codex_status": "/status", "codex_help": "/help"}[m.EventKey]
+		command := menuCommands[m.EventKey]
 		return request{"menu:" + m.EventID, command}, command != ""
 	}
 	ts, err := strconv.ParseInt(m.Created, 10, 64)
@@ -182,6 +183,17 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 	h := j.Private
 	callback := strings.HasPrefix(req.ID, "card:")
 	prev := h.Actions
+	panel := callback && prev.Stamp != ""
+	switch req.Text {
+	case "/menu", "/help", "/search", "/queue", "/approvals", "/status", "/commands":
+		panel = true
+	case "/recent":
+		panel = panel || strings.HasPrefix(req.ID, "menu:")
+	}
+	stale := callback && prev.Stamp != "" && menuMutation(req.Text) && prev.Stamp != j.menuStamp()
+	if stale {
+		req.Text = "/menu"
+	}
 	if callback {
 		h.Filter, h.Query = prev.Filter, prev.Query
 	}
@@ -193,8 +205,11 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 	if reset && h.Paused {
 		reply += "\n私聊仍处于手动暂停状态。发送 /resume 恢复。"
 	}
-	selecting := reset
-	if selecting && prev.MessageID != "" && prev.Until >= time.Now().Unix() {
+	if stale {
+		reply = "会话或队列已变化，本次操作未执行。请在新菜单中重新选择。"
+	}
+	selecting := reset && !panel
+	if selecting && prev.Stamp == "" && prev.MessageID != "" && prev.Until >= time.Now().Unix() {
 		h.Filter, h.Query = prev.Filter, prev.Query
 		d.command(ctx, j, fmt.Sprintf("/page %d", max(1, prev.Page)))
 	}
@@ -208,6 +223,12 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 		switch {
 		case d.page != nil:
 			card, err = d.page.card(&next)
+		case panel:
+			if stale || strings.HasPrefix(req.Text, "/search ") || req.Text == "/history" {
+				card, err = j.panel(&next, "/status", reply)
+			} else {
+				card, err = j.panel(&next, req.Text, reply)
+			}
 		case callback && strings.HasPrefix(req.Text, "/info "):
 			n := parseNumber(strings.Fields(req.Text))
 			next.Until = time.Now().Add(30 * time.Minute).Unix()
@@ -244,8 +265,8 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 				if err := j.save(); err != nil {
 					return false, err
 				}
-				if !selecting {
-					reply = "卡片更新未确认，请重新打开历史会话。"
+				if !selecting && !menuMutation(req.Text) {
+					reply = "卡片更新未确认，请从菜单重新打开。"
 				}
 			}
 		}

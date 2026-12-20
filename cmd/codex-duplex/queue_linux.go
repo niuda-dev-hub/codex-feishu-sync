@@ -14,6 +14,8 @@ func queueRef(id string) string {
 	return fmt.Sprintf("q%x", sum[:5])
 }
 
+const queuePageSize = 8
+
 func (j *journal) queueCommand(fields []string) string {
 	h := j.Private
 	switch fields[0] {
@@ -72,7 +74,7 @@ func (j *journal) queueCommand(fields []string) string {
 		if len(fields) > 1 {
 			page = parseNumber(fields)
 		}
-		const size = 8
+		const size = queuePageSize
 		pages := max(1, (len(j.Queue)+size-1)/size)
 		if page < 1 || page > pages {
 			return fmt.Sprintf("请输入 1 到 %d 之间的页码，例如 /queue 1。", pages)

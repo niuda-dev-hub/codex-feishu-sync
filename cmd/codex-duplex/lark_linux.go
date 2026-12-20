@@ -104,6 +104,8 @@ type incoming struct {
 	Operator     string `json:"operator_open_id"`
 	CardOperator string `json:"operator_id"`
 	ActionTag    string `json:"action_tag"`
+	ActionName   string `json:"action_name"`
+	FormValue    string `json:"form_value"`
 	ActionValue  string `json:"action_value"`
 	Timestamp    string `json:"timestamp"`
 	ID           string `json:"message_id"`

@@ -24,6 +24,7 @@ type cardActions struct {
 	Filter, Query string
 	Tabs          map[string]string
 	UpdatedMS     int64
+	Stamp, Search string
 }
 
 func (c *cardActions) button(label, cmd string, primary bool) component {
@@ -61,6 +62,7 @@ func columns(items ...component) component {
 func (p historyPage) card(actions *cardActions) (string, error) {
 	actions.Until = time.Now().Add(30 * time.Minute).Unix()
 	actions.Commands = map[string]string{}
+	actions.Stamp, actions.Search = "", ""
 	actions.Page, actions.Filter, actions.Query = p.Page, p.Filter, p.Query
 	labels := []string{"全部", "桌面", "CLI", "飞书"}
 	filters := []string{"all", "desktop", "cli", "private"}
@@ -114,7 +116,7 @@ func (p historyPage) card(actions *cardActions) (string, error) {
 		}
 		els = append(els, component{"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "4px", "background_style": bg, "columns": cols})
 	}
-	var nav []component
+	nav := []component{actions.button("菜单", "/menu", false)}
 	if p.Page > 1 {
 		nav = append(nav, actions.button("上一页", fmt.Sprintf("/page %d", p.Page-1), false))
 	}
@@ -156,8 +158,16 @@ func eventMillis(value string) (int64, error) {
 
 func (h *privateHistory) callback(l *lark, m incoming, since int64) (request, bool) {
 	ts, err := eventMillis(m.Timestamp)
-	if err != nil || ts < since || m.Type != cardEvent || m.EventID == "" || m.CardOperator == "" || m.CardOperator != l.Owner || m.ActionTag != "button" {
+	if err != nil || ts < since || (m.AppID != "" && m.AppID != l.App) || m.Type != cardEvent || m.EventID == "" || m.CardOperator == "" || m.CardOperator != l.Owner || m.ActionTag != "button" {
 		return request{}, false
+	}
+	a := h.Actions
+	if m.ID != "" && a.MessageID == m.ID && a.Search != "" && m.ActionName == a.Search && ts >= a.UpdatedMS && a.Until >= time.Now().Unix() {
+		var form struct{ Keyword string }
+		if json.Unmarshal([]byte(m.FormValue), &form) != nil || strings.TrimSpace(form.Keyword) == "" {
+			return request{}, false
+		}
+		return request{"card:" + m.EventID, "/search " + clipped(form.Keyword, 80)}, true
 	}
 	var v struct {
 		Token string `json:"history_action"`
