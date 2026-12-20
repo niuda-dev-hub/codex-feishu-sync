@@ -25,7 +25,7 @@ type sender func(context.Context, string, string) error
 func (j *journal) changes(ctx context.Context, s session) ([]appserver.Turn, error) {
 	// A newly created private thread has no persisted rollout until the
 	// first turn is accepted. thread/turns/list rejects this empty thread.
-	if j.Private != nil && j.Cursor == "" && j.AwaitTurn == "" {
+	if j.Private != nil && j.AwaitTurn == "" {
 		return nil, nil
 	}
 	var turns []appserver.Turn
@@ -39,6 +39,17 @@ func (j *journal) changes(ctx context.Context, s session) ([]appserver.Turn, err
 			if t.ID == "" {
 				return nil, errors.New("missing turn ID")
 			}
+			if j.Private != nil {
+				// Only the acknowledged turn belongs to the DM. Do not scan back
+				// beyond its checkpoint, or save other clients' content.
+				if t.ID == j.AwaitTurn {
+					return []appserver.Turn{t}, nil
+				}
+				if t.ID == j.Cursor {
+					return nil, nil
+				}
+				continue
+			}
 			if t.ID == j.Cursor {
 				slices.Reverse(turns)
 				return turns, nil
@@ -49,7 +60,7 @@ func (j *journal) changes(ctx context.Context, s session) ([]appserver.Turn, err
 			}
 		}
 		if next == "" {
-			if j.Initialized && j.Cursor != "" {
+			if j.Private == nil && j.Initialized && j.Cursor != "" {
 				return nil, errors.New("checkpoint missing, sync suspended")
 			}
 			slices.Reverse(turns)
@@ -120,14 +131,6 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 			return nil
 		}
 		own := t.ID == j.AwaitTurn
-		if j.Private != nil && !own {
-			// Never forward other clients' messages, even inside a private thread.
-			j.Cursor = t.ID
-			if err := j.save(); err != nil {
-				return err
-			}
-			continue
-		}
 		text := []rune(render(t, own))
 		for n := 0; len(text) > 0; n++ {
 			size := min(len(text), 3000)

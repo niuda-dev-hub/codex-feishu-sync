@@ -1,0 +1,146 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zhangwei/codex-feishu-sync/internal/appserver"
+)
+
+func TestHistoryStableNumbersAndSelection(t *testing.T) {
+	base := t.TempDir()
+	group, err := openJournal(filepath.Join(base, "duplex"), binding{"app", "group", "owner", "blocked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer group.lock.Close()
+	if err = group.save(); err != nil {
+		t.Fatal(err)
+	}
+	b := binding{"app", "private", "owner", "private"}
+	dir := filepath.Join(base, "private")
+	j, err := openJournal(dir, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Private = &privateHistory{Threads: []privateThread{{ID: "dm", Title: "local"}}, Current: 1}
+	rows := []appserver.Entry{
+		{ID: "desktop", Name: "采购", Source: "Desktop", CWD: base, Status: "active"},
+		{ID: "cli", Name: "Linux", Source: "CLI", CWD: base, Status: "notLoaded"},
+		{ID: "blocked", Source: "Desktop", CWD: base, Status: "idle"},
+		{ID: "lost", Source: "CLI", CWD: filepath.Join(base, "gone"), Status: "idle"},
+	}
+	d := directory{list: func(context.Context, string) ([]appserver.Entry, error) { return rows, nil }}
+	cmd := func(text string) (string, bool) { return d.command(t.Context(), j, text) }
+	if msg, _ := cmd("/history"); d.page.Count != 5 || !strings.Contains(msg, "已绑定群") || !strings.Contains(msg, "原目录不可用") {
+		t.Fatal(msg)
+	}
+	rows[0], rows[1] = rows[1], rows[0]
+	if msg, _ := cmd("/search 采购"); d.page.Count != 1 || d.page.Rows[0].Number != 2 {
+		t.Fatal(msg)
+	}
+	if msg, _ := cmd("/history cli"); d.page.Count != 2 || d.page.Rows[0].Number != 3 {
+		t.Fatal(msg)
+	}
+	for _, bad := range []string{"/use 4", "/use 5", "/use desktop", "/use 0"} {
+		if _, ok := cmd(bad); ok || j.Private.Current != 1 {
+			t.Fatal(bad)
+		}
+	}
+	if msg, ok := cmd("/use 2"); !ok || !strings.Contains(msg, "沿用原权限") {
+		t.Fatal(msg)
+	}
+	if err = j.save(); err != nil {
+		t.Fatal(err)
+	}
+	j.lock.Close()
+	j, err = openJournal(dir, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.lock.Close()
+	if e, ok := j.Private.shared(j.Private.Current); !ok || e.ID != "desktop" {
+		t.Fatal("lost shared binding")
+	}
+	if err := j.requireReview("desktop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cmd("/confirm 2"); ok {
+		t.Fatal("busy")
+	}
+	rows[1].Status = "idle"
+	if _, ok := cmd("/confirm 2"); !ok || j.Private.Review["desktop"] {
+		t.Fatal("confirmation")
+	}
+	if msg, ok := cmd("/back"); !ok || j.Private.Current != 1 {
+		t.Fatal(msg)
+	}
+	rows = rows[1:]
+	if _, ok := cmd("/use 3"); ok {
+		t.Fatal("archived accepted")
+	}
+}
+
+func TestCardActions(t *testing.T) {
+	l := lark{binding: binding{Owner: "owner"}}
+	h := privateHistory{}
+	p := makePage([]historyRow{{Number: 4, Title: "title", Source: "CLI"}, {Number: 7, Block: "blocked"}}, "all", "", 1)
+	raw, err := p.card(&h.Actions)
+	if err != nil || !json.Valid([]byte(raw)) || strings.Contains(raw, "/use 4") {
+		t.Fatal("invalid card or raw commands")
+	}
+	var token string
+	for key, v := range h.Actions.Commands {
+		if v == "/use 4" {
+			token = key
+		}
+		if v == "/use 7" {
+			t.Fatal("blocked entry selectable")
+		}
+	}
+	if token == "" {
+		t.Fatal("no action")
+	}
+	m := incoming{Type: cardEvent, EventID: "event", CardOperator: "owner", Timestamp: "10", ActionTag: "button", ActionValue: fmt.Sprintf(`{"history_action":"%s"}`, token)}
+	if req, ok := h.callback(&l, m, 1); !ok || req.Text != "/use 4" {
+		t.Fatal(req)
+	}
+	m.CardOperator = "other"
+	if _, ok := h.callback(&l, m, 1); ok {
+		t.Fatal("not owner")
+	}
+	m.CardOperator = "owner"
+	h.Actions.Until = time.Now().Unix() - 5
+	if req, _ := h.callback(&l, m, 1); req.Text != "/expired" {
+		t.Fatal("stale action")
+	}
+}
+
+type historyPages struct{ fakeSession }
+
+func (*historyPages) Page(_ context.Context, cursor string) ([]appserver.Turn, string, error) {
+	if cursor == "" {
+		return []appserver.Turn{{ID: "external", Status: "completed"}}, "next", nil
+	}
+	return []appserver.Turn{{ID: "mine", Status: "completed"}, {ID: "other", Status: "completed"}}, "", nil
+}
+func TestPrivateHistoryPagination(t *testing.T) {
+	j := journal{snapshot: snapshot{Private: &privateHistory{}, AwaitTurn: "mine", Initialized: true}}
+	turns, err := j.changes(t.Context(), &historyPages{})
+	if err != nil || len(turns) != 1 || turns[0].ID != "mine" {
+		t.Fatal(turns, err)
+	}
+	rows := []historyRow{}
+	for n := 1; n <= 9; n++ {
+		rows = append(rows, historyRow{Number: n, Source: "CLI"})
+	}
+	p := makePage(rows, "cli", "", 3)
+	if p.Count != 9 || len(p.Rows) != 1 || p.Rows[0].Number != 9 {
+		t.Fatal(p)
+	}
+}

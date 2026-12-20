@@ -97,21 +97,24 @@ func (l *lark) sendText(ctx context.Context, flag, recipient, key, text string) 
 }
 
 type incoming struct {
-	Type       string
-	AppID      string `json:"app_id"`
-	EventID    string `json:"event_id"`
-	EventKey   string `json:"event_key"`
-	Operator   string `json:"operator_open_id"`
-	Timestamp  string `json:"timestamp"`
-	ID         string `json:"message_id"`
-	Chat       string `json:"chat_id"`
-	ChatType   string `json:"chat_type"`
-	Sender     string `json:"sender_id"`
-	SenderType string `json:"sender_type"`
-	Kind       string `json:"message_type"`
-	Created    string `json:"create_time"`
-	Content    string
-	Mentions   []struct{ ID, Name, Key string }
+	Type         string
+	AppID        string `json:"app_id"`
+	EventID      string `json:"event_id"`
+	EventKey     string `json:"event_key"`
+	Operator     string `json:"operator_open_id"`
+	CardOperator string `json:"operator_id"`
+	ActionTag    string `json:"action_tag"`
+	ActionValue  string `json:"action_value"`
+	Timestamp    string `json:"timestamp"`
+	ID           string `json:"message_id"`
+	Chat         string `json:"chat_id"`
+	ChatType     string `json:"chat_type"`
+	Sender       string `json:"sender_id"`
+	SenderType   string `json:"sender_type"`
+	Kind         string `json:"message_type"`
+	Created      string `json:"create_time"`
+	Content      string
+	Mentions     []struct{ ID, Name, Key string }
 }
 
 func (l *lark) parse(m incoming, since int64) (request, bool) {

@@ -66,7 +66,7 @@ func TestPrivateHistoryAndIsolation(t *testing.T) {
 		t.Fatal(err, sent)
 	}
 	for i := 0; i < 2; i++ {
-		if _, err = j.receivePrivate(t.Context(), request{"new", "/new"}, send); err != nil {
+		if _, err = j.receivePrivate(t.Context(), request{"new", "/new"}, send, &directory{}, nil); err != nil {
 			t.Fatal(err)
 		}
 		j.lock.Close()
@@ -76,7 +76,7 @@ func TestPrivateHistoryAndIsolation(t *testing.T) {
 		}
 	}
 	defer j.lock.Close()
-	if len(sent) != 2 || j.Private.Current != 0 || !strings.Contains(j.Private.list(1), "first") {
+	if len(sent) != 2 || j.Private.Current != 0 || j.Private.Threads[0].Title != "first" {
 		t.Fatal("menu redelivery or lost history")
 	}
 }

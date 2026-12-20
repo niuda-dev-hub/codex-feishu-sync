@@ -8,16 +8,19 @@ import (
 )
 
 type Thread struct {
-	ID        string            `json:"id"`
-	SessionID string            `json:"sessionId"`
-	ParentID  string            `json:"parentThreadId"`
-	Ephemeral bool              `json:"ephemeral"`
-	CWD       string            `json:"cwd"`
-	Name      string            `json:"name"`
-	Preview   string            `json:"preview"`
-	Source    json.RawMessage   `json:"source"`
-	Status    json.RawMessage   `json:"status"`
-	Turns     []json.RawMessage `json:"turns"`
+	Originator string            `json:"originator"`
+	UpdatedAt  int64             `json:"updatedAt"`
+	Path       string            `json:"path"`
+	ID         string            `json:"id"`
+	SessionID  string            `json:"sessionId"`
+	ParentID   string            `json:"parentThreadId"`
+	Ephemeral  bool              `json:"ephemeral"`
+	CWD        string            `json:"cwd"`
+	Name       string            `json:"name"`
+	Preview    string            `json:"preview"`
+	Source     json.RawMessage   `json:"source"`
+	Status     json.RawMessage   `json:"status"`
+	Turns      []json.RawMessage `json:"turns"`
 }
 
 func MatchRegistration(threads []Thread, registration hooks.Registration) (Thread, bool) {

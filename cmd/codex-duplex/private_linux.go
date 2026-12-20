@@ -16,19 +16,30 @@ import (
 )
 
 const menuEvent = "application.bot.menu_v6"
-const helpText = `直接发文字即可开始私聊，不用 @ 或添加前缀。私聊不会同步到群，默认使用只读工作区。
+const helpText = `直接发文字即可继续当前对话。已有会话沿用原目录和权限，其他客户端可见，审批请在原客户端处理。
 
-/new　新对话，保留原记录
-/history　历史会话，发送 /use 2 可切换到第 2 个会话
-/status　查看当前会话和排队数量
-/help　使用帮助
+/history　查看桌面、CLI 和飞书会话
+/search 关键词　搜索标题和工作目录
+/info 2　查看第 2 号会话摘要
+/use 2　进入第 2 号会话
+/current　当前会话和目录
+/recent　最近三轮可见对话
+/back　返回上一个会话
+/new　新建独立只读私聊
+/status　查看状态和排队数量
 
-仅支持文字和富文本中的文字。请勿发送密码或密钥。`
+不要发送密码、密钥或敏感对话。`
 
 type privateThread struct{ ID, Title, Cursor string }
 type privateHistory struct {
-	Threads []privateThread
-	Current int
+	Threads       []privateThread
+	Current       int
+	Previous      int
+	HasPrevious   bool
+	Review        map[string]bool
+	Shared        map[string]appserver.Entry
+	Actions       cardActions
+	Filter, Query string
 }
 
 func (l *lark) privateInput(m incoming, since int64) (request, bool) {
@@ -54,40 +65,11 @@ func (l *lark) privateInput(m incoming, since int64) (request, bool) {
 	return request{m.ID, text}, text != ""
 }
 
-func (h *privateHistory) list(page int) string {
-	if len(h.Threads) == 0 {
-		return "还没有历史会话。直接发文字即可开始。"
-	}
-	end := len(h.Threads) - (page-1)*10
-	if page < 1 || page > len(h.Threads) || end < 1 {
-		return "没有这一页。请发送 /history 查看最近会话。"
-	}
-	var b strings.Builder
-	b.WriteString("历史会话 · 仅限私聊\n")
-	for i := end; i > max(0, end-10); i-- {
-		fmt.Fprintf(&b, "\n%d　%s", i, h.Threads[i-1].Title)
-		if i == h.Current {
-			b.WriteString(" · 当前")
-		}
-	}
-	b.WriteString("\n\n发送 /use 编号 继续，例如 /use 1")
-	if end > 10 {
-		fmt.Fprintf(&b, "\n下一页 /history %d", page+1)
-	}
-	return b.String()
-}
 func (j *journal) privateCommand(text string) (string, bool) {
 	h := j.Private
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
 		return helpText, false
-	}
-	number := func() int {
-		if len(fields) != 2 {
-			return 0
-		}
-		n, _ := strconv.Atoi(fields[1])
-		return n
 	}
 	switch fields[0] {
 	case "/new", "/use":
@@ -96,7 +78,7 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		}
 		next := 0
 		if fields[0] == "/use" {
-			next = number()
+			next = parseNumber(fields)
 			if next < 1 || next > len(h.Threads) {
 				return "请用 /history 查看私聊编号，再发送 /use 编号。", false
 			}
@@ -104,19 +86,26 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		if h.Current != 0 {
 			h.Threads[h.Current-1].Cursor = j.Cursor
 		}
+		if next != h.Current {
+			h.Previous = h.Current
+			h.HasPrevious = true
+		}
 		h.Current = next
 		j.Cursor = ""
 		if next == 0 {
 			return "已切换到新对话。直接发送第一条消息即可，旧对话可从历史会话找回。", true
 		}
 		j.Cursor = h.Threads[next-1].Cursor
+		if e, ok := h.shared(next); ok {
+			return fmt.Sprintf("已选中 %d · %s\n%s · %s\n%s\n消息会进入原会话，沿用原权限。运行中会排队，审批请在原客户端处理。", next, h.Threads[next-1].Title, e.Source, stateLabel(e.Status), e.CWD), true
+		}
 		return fmt.Sprintf("已切换至会话 %d · %s", next, h.Threads[next-1].Title), true
 	case "/status":
 		name := "新对话"
 		if h.Current != 0 {
 			name = fmt.Sprintf("会话 %d · %s", h.Current, h.Threads[h.Current-1].Title)
 		}
-		state := "空闲"
+		state := "私聊队列空闲"
 		switch {
 		case j.Pending != "":
 			state = "提交结果待核对，已暂停"
@@ -127,32 +116,47 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		case len(j.Queue) > 0:
 			state = "等待提交"
 		}
-		return fmt.Sprintf("%s\n%s · 排队 %d 条\n私聊独立 · 只读工作区", name, state, len(j.Queue)), false
-	case "/history":
-		page := 1
-		if len(fields) > 1 {
-			page = number()
+		mode := "独立私聊 · 只读工作区"
+		if _, ok := h.shared(h.Current); ok {
+			mode = "共享会话 · 沿用原权限"
 		}
-		return h.list(page), false
+		return fmt.Sprintf("%s\n%s · 排队 %d 条\n%s", name, state, len(j.Queue), mode), false
+	case "/expired":
+		return "卡片已过期，请重新打开历史会话。", false
 	default:
 		return helpText, false
 	}
 }
 
-func (j *journal) receivePrivate(ctx context.Context, req request, send sender) (bool, error) {
+func (j *journal) receivePrivate(ctx context.Context, req request, send sender, d *directory, sendCard sender) (bool, error) {
 	if j.Seen[req.ID] {
 		return false, nil
 	}
 	if !strings.HasPrefix(req.Text, "/") {
 		return false, j.enqueue(req)
 	}
-	reply, reset := j.privateCommand(req.Text)
+	d.page = nil
+	reply, reset := d.command(ctx, j, req.Text)
+	var card string
+	if d.page != nil && sendCard != nil {
+		var err error
+		card, err = d.page.card(&j.Private.Actions)
+		if err != nil {
+			return false, err
+		}
+	}
 	j.Seen[req.ID] = true
 	if err := j.save(); err != nil {
 		return false, err
 	}
 	key := sha256.Sum256([]byte("private:" + req.ID))
-	if err := send(ctx, fmt.Sprintf("%x", key[:16]), reply); err != nil {
+	if card != "" {
+		if err := sendCard(ctx, fmt.Sprintf("%x", key[:16]), card); err == nil {
+			return reset, nil
+		}
+		log.Print("历史卡片发送未确认，使用文字列表")
+	}
+	if err := send(ctx, fmt.Sprintf("t%x", key[:16]), reply); err != nil {
 		log.Print("私聊菜单回复未确认，可重新点击")
 	}
 	return reset, nil
@@ -170,8 +174,9 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 	h := j.Private
 	ctx, cancel := context.WithCancel(ctx)
 	inbox := make(chan incoming, 32)
-	stopped := make(chan error, 2)
-	for _, key := range []string{"im.message.receive_v1", menuEvent} {
+	d := &directory{path: path, list: appserver.Catalog}
+	stopped := make(chan error, 3)
+	for _, key := range []string{"im.message.receive_v1", menuEvent, cardEvent} {
 		go func() { stopped <- l.consume(ctx, key, inbox) }()
 	}
 	var s *appserver.Session
@@ -182,7 +187,7 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 		}
 	}
 	defer closeSession()
-	defer func() { cancel(); <-stopped; <-stopped }()
+	defer func() { cancel(); <-stopped; <-stopped; <-stopped }()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	since := time.Now().UnixMilli()
@@ -198,10 +203,41 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			return err
 		case m := <-inbox:
 			req, ok := l.privateInput(m, since)
+			if m.Type == cardEvent {
+				req, ok = h.callback(l, m, since)
+			}
 			if !ok {
 				continue
 			}
-			reset, err := j.receivePrivate(ctx, req, l.sendPrivate)
+			if j.Seen[req.ID] {
+				continue
+			}
+			if e, shared := h.shared(h.Current); shared && !strings.HasPrefix(req.Text, "/") {
+				if h.Review[e.ID] {
+					notifyPrivate(ctx, l, req.ID, h.reviewNotice())
+					continue
+				}
+				if err := j.checkShared(e); err != nil {
+					notifyPrivate(ctx, l, req.ID, "原目录或群绑定已变化，未提交。请重新选择会话。")
+					continue
+				}
+				if s == nil {
+					var err error
+					s, err = appserver.OpenShared(ctx, path, e.ID, e.CWD, true)
+					if err != nil {
+						notice := "无法核对原会话，未提交。请在原客户端打开后再试。"
+						if errors.Is(err, appserver.ErrPolicy) {
+							if err := j.requireReview(e.ID); err != nil {
+								return err
+							}
+							notice = h.reviewNotice()
+						}
+						notifyPrivate(ctx, l, req.ID, notice)
+						continue
+					}
+				}
+			}
+			reset, err := j.receivePrivate(ctx, req, l.sendPrivate, d, l.sendCard)
 			if err != nil {
 				return err
 			}
@@ -227,7 +263,31 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			if h.Current != 0 {
 				id = h.Threads[h.Current-1].ID
 			}
-			opened, thread, err := appserver.OpenPrivate(ctx, path, id, cwd)
+			var opened *appserver.Session
+			var thread string
+			var err error
+			if e, shared := h.shared(h.Current); shared {
+				if h.Review[id] {
+					continue
+				}
+				if err = j.checkShared(e); err == nil {
+					opened, err = appserver.OpenShared(ctx, path, id, e.CWD, true)
+				}
+				if err != nil {
+					if errors.Is(err, appserver.ErrPolicy) {
+						if err := j.requireReview(id); err != nil {
+							return err
+						}
+						notifyPrivate(ctx, l, "review:"+id, h.reviewNotice())
+						continue
+					}
+					log.Print("共享会话恢复未通过，暂停队列")
+					notifyPrivate(ctx, l, "blocked:"+id, "共享会话恢复未通过，已暂停。请在原客户端核对后重启私聊服务。")
+					continue
+				}
+			} else {
+				opened, thread, err = appserver.OpenPrivate(ctx, path, id, cwd)
+			}
 			if err != nil {
 				log.Print("私聊会话连接失败，稍后重试")
 				timer.Reset(10 * time.Second)
@@ -243,6 +303,10 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 				}
 			}
 		}
+		if e, shared := h.shared(h.Current); shared && j.checkShared(e) != nil {
+			closeSession()
+			continue
+		}
 		if err := j.sync(ctx, s, l.sendPrivate); err != nil {
 			if errors.Is(err, errPersistence) {
 				return err
@@ -252,6 +316,16 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			timer.Reset(8 * time.Second)
 			continue
 		}
+		if _, shared := h.shared(h.Current); shared && len(j.Queue) == 0 && j.AwaitTurn == "" {
+			closeSession()
+		}
 		timer.Reset(2 * time.Second)
+	}
+}
+
+func notifyPrivate(ctx context.Context, l *lark, id, text string) {
+	key := sha256.Sum256([]byte("notice:" + id))
+	if err := l.sendPrivate(ctx, fmt.Sprintf("%x", key[:16]), text); err != nil {
+		log.Print("私聊状态发送未确认")
 	}
 }

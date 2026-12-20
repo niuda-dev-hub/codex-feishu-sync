@@ -134,3 +134,34 @@ func atomicWrite(dir, name string, data []byte) error {
 	defer d.Close()
 	return d.Sync()
 }
+
+// The group writer owns its lock and publishes snapshots via atomic rename.
+// Inspect only its binding without opening a second writer or copying its queue.
+func (j *journal) groupThread() (string, error) {
+	dir := filepath.Join(filepath.Dir(j.dir), "duplex")
+	data, err := os.ReadFile(filepath.Join(dir, "state"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	key, err := os.ReadFile(filepath.Join(dir, "key"))
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	cipher, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return "", err
+	}
+	plain, err := cipher.Open(nil, nil, data, nil)
+	var group struct{ Binding binding }
+	if err != nil || json.Unmarshal(plain, &group) != nil || group.Binding.Thread == "" {
+		return "", errors.New("无法核对群绑定")
+	}
+	return group.Binding.Thread, nil
+}

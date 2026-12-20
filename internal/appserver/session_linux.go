@@ -12,16 +12,26 @@ import (
 // Session grants a narrower API than Client. It cannot attach to a second
 // thread, answer server requests or change the daemon's permission settings.
 type Session struct {
-	client  *Client
-	id      string
-	changed chan struct{}
-	private bool
+	client    *Client
+	id        string
+	changed   chan struct{}
+	private   bool
+	sharedCWD string
 }
+
+type access uint8
+
+const (
+	groupAccess access = iota
+	privateAccess
+	sharedAccess
+	catalogAccess
+)
 
 type sessionSocket struct {
 	*websocket.Conn
-	id      string
-	private bool
+	id   string
+	mode access
 }
 
 func (s sessionSocket) Write(data []byte) (int, error) {
@@ -31,12 +41,16 @@ func (s sessionSocket) Write(data []byte) (int, error) {
 	}
 	switch m.Method {
 	case "initialize", "initialized":
+	case "thread/list":
+		if s.mode != catalogAccess && s.mode != sharedAccess {
+			return 0, errors.New("discovery unavailable")
+		}
 	case "thread/start":
-		if !s.private || s.id != "" {
+		if s.mode != privateAccess || s.id != "" {
 			return 0, errors.New("cannot create thread")
 		}
 	case "thread/resume", "thread/read", "thread/turns/list", "turn/start":
-		if s.id == "" || (m.Method == "thread/resume" && !s.private) {
+		if s.id == "" || (m.Method == "thread/resume" && s.mode != privateAccess && s.mode != sharedAccess) {
 			return 0, errors.New("unavailable on this socket")
 		}
 		var p struct {
@@ -55,17 +69,17 @@ func ConnectSession(ctx context.Context, path, id string) (*Session, error) {
 	if id == "" {
 		return nil, errors.New("missing thread ID")
 	}
-	return connect(ctx, path, id, false)
+	return connect(ctx, path, id, groupAccess)
 }
 
-func connect(ctx context.Context, path, id string, private bool) (*Session, error) {
+func connect(ctx context.Context, path, id string, mode access) (*Session, error) {
 	ws, err := openSocket(ctx, path)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	c := &Client{ctx: ctx, cancel: cancel, stdin: sessionSocket{ws, id, private}, pending: make(map[string]chan rpcResult), done: make(chan struct{})}
-	s := &Session{c, id, make(chan struct{}, 1), private}
+	c := &Client{ctx: ctx, cancel: cancel, stdin: sessionSocket{ws, id, mode}, pending: make(map[string]chan rpcResult), done: make(chan struct{})}
+	s := &Session{client: c, id: id, changed: make(chan struct{}, 1), private: mode == privateAccess}
 	go readObserver(ws, c, id, s.changed)
 	_, err = s.call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "codex-feishu-duplex", "version": "0.2.0"}})
 	if err == nil {
@@ -87,15 +101,25 @@ func (s *Session) call(ctx context.Context, method string, params any) (json.Raw
 }
 
 func (s *Session) Status(ctx context.Context) (string, error) {
-	raw, err := s.call(ctx, "thread/read", map[string]any{"threadId": s.id, "includeTurns": false})
+	t, err := s.metadata(ctx)
 	if err != nil {
 		return "", err
 	}
+	if s.sharedCWD != "" && (!interactive(t) || t.CWD != s.sharedCWD) {
+		return "", ErrUnavailable
+	}
+	return summary(t).Status, nil
+}
+func (s *Session) metadata(ctx context.Context) (Thread, error) {
+	raw, err := s.call(ctx, "thread/read", map[string]any{"threadId": s.id, "includeTurns": false})
+	if err != nil {
+		return Thread{}, err
+	}
 	var r struct{ Thread Thread }
 	if json.Unmarshal(raw, &r) != nil || r.Thread.ID != s.id {
-		return "", errors.New("unexpected thread response")
+		return Thread{}, errors.New("unexpected thread response")
 	}
-	return summary(r.Thread).Status, nil
+	return r.Thread, nil
 }
 
 type Turn struct {
@@ -146,7 +170,7 @@ func (s *Session) Submit(ctx context.Context, text string) (string, error) {
 // OpenPrivate creates a conversation or reconnects to a locally recorded
 // private ID. The ID never comes from the Feishu message body.
 func OpenPrivate(ctx context.Context, path, id, cwd string) (*Session, string, error) {
-	s, err := connect(ctx, path, id, true)
+	s, err := connect(ctx, path, id, privateAccess)
 	if err != nil {
 		return nil, "", err
 	}
