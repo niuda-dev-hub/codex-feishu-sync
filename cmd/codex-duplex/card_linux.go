@@ -25,6 +25,7 @@ type cardActions struct {
 	Tabs          map[string]string
 	UpdatedMS     int64
 	Stamp, Search string
+	WatchTurn     string
 }
 
 func (c *cardActions) button(label, cmd string, primary bool) component {
@@ -62,7 +63,7 @@ func columns(items ...component) component {
 func (p historyPage) card(actions *cardActions) (string, error) {
 	actions.Until = time.Now().Add(30 * time.Minute).Unix()
 	actions.Commands = map[string]string{}
-	actions.Stamp, actions.Search = "", ""
+	actions.Stamp, actions.Search, actions.WatchTurn = "", "", ""
 	actions.Page, actions.Filter, actions.Query = p.Page, p.Filter, p.Query
 	labels := []string{"全部", "桌面", "CLI", "飞书"}
 	filters := []string{"all", "desktop", "cli", "private"}

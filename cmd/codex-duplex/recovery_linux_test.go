@@ -143,3 +143,49 @@ func TestNoRecoveryOfUncertainSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResumePrivateChunks(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	b := binding{"app", "private", "owner", "private"}
+	j, err := openJournal(dir, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Initialized = true
+	j.Private = &privateHistory{}
+	j.AwaitTurn = "accepted"
+	item := map[string]any{"type": "agentMessage", "text": strings.Repeat("好", 6100)}
+	s := &fakeSession{status: "idle", turns: []appserver.Turn{{ID: "accepted", Status: "completed", Items: []map[string]any{item}}}}
+	var keys []string
+	send := func(_ context.Context, key, body string) error {
+		keys = append(keys, key)
+		if len(keys) == 2 {
+			return errors.New("timeout")
+		}
+		return nil
+	}
+	if j.sync(t.Context(), s, send) == nil {
+		t.Fatal("missing failure")
+	}
+	j.lock.Close()
+	j, err = openJournal(dir, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.lock.Close()
+	if j.Private.Delivery == nil || j.Private.Delivery.Sent != 1 {
+		t.Fatal("no checkpoint")
+	}
+	old := item["text"]
+	item["text"] = "changed"
+	if j.sync(t.Context(), s, send) == nil || len(keys) != 2 {
+		t.Fatal("mixed replies")
+	}
+	item["text"] = old
+	if err = j.sync(t.Context(), s, send); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 4 || keys[1] != keys[2] || keys[0] == keys[2] || keys[3] == keys[2] || j.Private.Delivery != nil || j.AwaitTurn != "" {
+		t.Fatal("incorrect chunk resumption")
+	}
+}

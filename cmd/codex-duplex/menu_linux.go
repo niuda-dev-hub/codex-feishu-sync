@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 )
@@ -21,13 +23,13 @@ func (j *journal) menuStamp() string {
 	for i, r := range j.Queue {
 		ids[i] = r.ID
 	}
-	data, _ := json.Marshal([]any{h.Current, h.Previous, h.HasPrevious, h.Paused, h.Approval.EnabledThread, j.Pending, j.AwaitTurn, j.Interrupted, ids})
+	data, _ := json.Marshal([]any{h.Current, h.Previous, h.HasPrevious, h.Paused, h.StopRequested, h.Approval.EnabledThread, j.Pending, j.AwaitTurn, j.Interrupted, ids})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 func menuMutation(cmd string) bool {
 	switch cmd {
-	case "/pause", "/resume", "/approvals on", "/approvals off", "/back", "/new":
+	case "/stop-confirm", "/pause", "/resume", "/approvals on", "/approvals off", "/back", "/new":
 		return true
 	}
 	return strings.HasPrefix(cmd, "/cancel ")
@@ -43,7 +45,7 @@ func menuText(value string) component {
 	return component{"tag": "div", "text": plain(value)}
 }
 
-func (j *journal) panel(c *cardActions, cmd, reply string) (string, error) {
+func (j *journal) panel(c *cardActions, cmd, reply string, canStop bool) (string, error) {
 	h := j.Private
 	*c = cardActions{MessageID: c.MessageID, Until: time.Now().Add(30 * time.Minute).Unix(), Commands: map[string]string{}, Stamp: j.menuStamp()}
 	title := "命令菜单"
@@ -129,6 +131,7 @@ func (j *journal) panel(c *cardActions, cmd, reply string) (string, error) {
 	default:
 		if cmd == "/status" || cmd == "/current" {
 			title = "会话状态"
+			c.WatchTurn = j.AwaitTurn
 			status = reply
 		}
 		if cmd == "/new" || cmd == "/back" {
@@ -144,5 +147,37 @@ func (j *journal) panel(c *cardActions, cmd, reply string) (string, error) {
 		nav = append(nav, c.button("命令说明", "/commands", false))
 		els = append(els, columns(nav...))
 	}
+	if j.AwaitTurn != "" && (title == "会话状态" || title == "命令菜单" || title == "任务队列") {
+		actions := []component{c.button("刷新状态", "/status", false)}
+		if canStop {
+			actions = append(actions, c.confirm("停止本轮", "/stop-confirm", fmt.Sprintf("仅停止会话 %d 中由本次私聊提交的这一轮。中断后队列会暂停，后台命令可能仍在运行。", h.Current)))
+		} else if !h.StopRequested && h.Delivery == nil {
+			els = append(els, menuText("无法从此连接停止，请在原客户端核对。"))
+		}
+		els = append(els, columns(actions...))
+	}
 	return renderCard(title, subtitle, els)
+}
+
+// Only update the status page that was open for this turn. Navigating away
+// clears WatchTurn, and a failed edit must never cause reply redelivery.
+func (j *journal) finishStatus(ctx context.Context, turn string, write cardWriter) error {
+	h := j.Private
+	old := h.Actions
+	if turn == "" || old.WatchTurn != turn || old.MessageID == "" || old.Until < time.Now().Unix() || j.AwaitTurn != "" || j.Cursor != turn {
+		return nil
+	}
+	status, _ := j.privateCommand("/status")
+	next := cardActions{MessageID: old.MessageID}
+	card, err := j.panel(&next, "/status", "本轮已结束。\n"+status, false)
+	if err != nil {
+		return err
+	}
+	if _, err = write(ctx, "", old.MessageID, card); err != nil {
+		log.Print("任务已结束，状态卡片更新未确认")
+		return nil
+	}
+	next.UpdatedMS = time.Now().UnixMilli()
+	h.Actions = next
+	return j.save()
 }

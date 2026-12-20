@@ -30,7 +30,7 @@ func TestPrivateQueueLifecycle(t *testing.T) {
 	d := &directory{list: func(context.Context, string) ([]appserver.Entry, error) { return nil, errors.New("offline") }}
 	run := func(id, text string) string {
 		last = ""
-		if _, err := j.receivePrivate(t.Context(), request{id, text}, send, d, nil); err != nil {
+		if _, err := j.receivePrivate(t.Context(), request{id, text}, send, d, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		return last

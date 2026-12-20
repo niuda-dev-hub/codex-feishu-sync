@@ -36,7 +36,7 @@ func TestCommandMenu(t *testing.T) {
 		return "menu", nil
 	}
 	run := func(r request) {
-		if _, err := j.receivePrivate(t.Context(), r, nil, d, write); err != nil {
+		if _, err := j.receivePrivate(t.Context(), r, nil, d, write, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -124,5 +124,94 @@ func TestCommandMenu(t *testing.T) {
 	click(action("/menu"))
 	if h.Actions.Stamp == "" {
 		t.Fatal("missing return")
+	}
+}
+
+type testControl struct{ calls int }
+
+func (c *testControl) OwnsTurn(thread, turn string) bool {
+	return thread == "thread" && turn == "active"
+}
+func (c *testControl) InterruptSubmitted(ctx context.Context, thread, turn string) error {
+	c.calls++
+	return context.DeadlineExceeded
+}
+func TestStopConfirmation(t *testing.T) {
+	j, err := openJournal(filepath.Join(t.TempDir(), "private"), binding{"app", "private", "owner", "private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.lock.Close()
+	j.Private = &privateHistory{Current: 1, Threads: []privateThread{{ID: "thread"}}}
+	j.AwaitTurn = "active"
+	d := &directory{list: func(context.Context, string) ([]appserver.Entry, error) { return nil, nil }}
+	c := &testControl{}
+	var card string
+	write := func(_ context.Context, _, _, body string) (string, error) { card = body; return "om", nil }
+	run := func(id, cmd string) {
+		if _, err := j.receivePrivate(t.Context(), request{id, cmd}, func(context.Context, string, string) error { return nil }, d, write, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("msg", "/stop")
+	if c.calls != 0 || !strings.Contains(card, "停止本轮") || !strings.Contains(card, "confirm") {
+		t.Fatal("missing confirmation")
+	}
+	run("text", "/stop-confirm")
+	if c.calls != 0 {
+		t.Fatal("text bypass")
+	}
+	j.AwaitTurn = "new"
+	run("card:old", "/stop-confirm")
+	if c.calls != 0 || !strings.Contains(card, "未执行") {
+		t.Fatal("stale stop")
+	}
+	j.AwaitTurn = "active"
+	run("refresh", "/status")
+	run("card:ok", "/stop-confirm")
+	if c.calls != 1 || !j.Private.StopRequested || !strings.Contains(card, "结果未知") || strings.Contains(card, "停止本轮") {
+		t.Fatal("uncertain stop")
+	}
+	run("card:ok", "/stop-confirm")
+	run("card:again", "/stop-confirm")
+	if c.calls != 1 || j.AwaitTurn != "active" {
+		t.Fatal("replayed stop")
+	}
+}
+
+func TestFinishOnlyWatchedStatus(t *testing.T) {
+	j, err := openJournal(filepath.Join(t.TempDir(), "private"), binding{"app", "private", "owner", "private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.lock.Close()
+	j.Private = &privateHistory{}
+	j.AwaitTurn = "turn"
+	a := &j.Private.Actions
+	a.MessageID = "om"
+	if _, err = j.panel(a, "/status", "running", true); err != nil {
+		t.Fatal(err)
+	}
+	navigated := *a
+	if _, err = (historyPage{Page: 1}).card(&navigated); err != nil || navigated.WatchTurn != "" {
+		t.Fatal("history still watching status")
+	}
+	calls := 0
+	write := func(_ context.Context, _, id, body string) (string, error) {
+		calls++
+		if id != "om" || strings.Contains(body, "停止本轮") || !strings.Contains(body, "本轮已结束") {
+			t.Fatal("wrong card")
+		}
+		return id, nil
+	}
+	j.Cursor = "turn"
+	j.AwaitTurn = ""
+	for _, id := range []string{"other", "turn", "turn"} {
+		if err = j.finishStatus(t.Context(), id, write); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 || a.WatchTurn != "" {
+		t.Fatal("duplicate or missed completion")
 	}
 }

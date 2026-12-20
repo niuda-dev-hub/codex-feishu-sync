@@ -34,8 +34,9 @@ const (
 
 type sessionSocket struct {
 	*websocket.Conn
-	id   string
-	mode access
+	id          string
+	mode        access
+	interruptID *string
 }
 
 func (s sessionSocket) Write(data []byte) (int, error) {
@@ -48,6 +49,11 @@ func (s sessionSocket) Write(data []byte) (int, error) {
 	case "thread/list":
 		if s.mode != catalogAccess && s.mode != sharedAccess && s.mode != previewAccess {
 			return 0, errors.New("discovery unavailable")
+		}
+	case "turn/interrupt":
+		var params struct{ ThreadID, TurnID string }
+		if (s.mode != privateAccess && s.mode != sharedAccess) || s.id == "" || s.interruptID == nil || *s.interruptID == "" || json.Unmarshal(m.Params, &params) != nil || params.ThreadID != s.id || params.TurnID != *s.interruptID {
+			return 0, ErrUnavailable
 		}
 	case "thread/start":
 		if s.mode != privateAccess || s.id != "" {
@@ -85,7 +91,7 @@ func connect(ctx context.Context, path, id string, mode access) (*Session, error
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	c := &Client{ctx: ctx, cancel: cancel, stdin: sessionSocket{ws, id, mode}, pending: make(map[string]chan rpcResult), done: make(chan struct{})}
+	c := &Client{ctx: ctx, cancel: cancel, stdin: sessionSocket{Conn: ws, id: id, mode: mode, interruptID: new(string)}, pending: make(map[string]chan rpcResult), done: make(chan struct{})}
 	s := &Session{client: c, id: id, changed: make(chan struct{}, 1), private: mode == privateAccess}
 	if mode == sharedAccess {
 		s.approvals = newApprovalBook(id)
@@ -174,10 +180,43 @@ func (s *Session) Submit(ctx context.Context, text string) (string, error) {
 	if err == nil && id == "" {
 		err = errors.New("missing turn acknowledgement")
 	}
-	if err == nil && s.approvals != nil {
+	if err == nil && (s.private || s.approvals != nil) {
 		s.submitted = id
 	}
 	return id, err
+}
+
+// OwnsTurn excludes group connections, previews and read-only reconnects.
+func (s *Session) OwnsTurn(thread, turn string) bool {
+	return s != nil && (s.private || s.approvals != nil) && thread != "" && thread == s.id && turn != "" && turn == s.submitted
+}
+
+// InterruptSubmitted never selects a turn by position. The live session must
+// have received the acknowledgement and the latest turn must still match.
+func (s *Session) InterruptSubmitted(ctx context.Context, thread, turn string) error {
+	if !s.OwnsTurn(thread, turn) {
+		return ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	status, err := s.Status(ctx)
+	if err != nil || status != "active" {
+		return ErrUnavailable
+	}
+	turns, _, err := s.Page(ctx, "")
+	if err != nil || len(turns) == 0 || turns[0].ID != turn || turns[0].Status != "inProgress" {
+		return ErrUnavailable
+	}
+	// Keep the transport closed to interrupts outside this single call.
+	allow := func(id string) {
+		s.client.writeMu.Lock()
+		defer s.client.writeMu.Unlock()
+		sock := s.client.stdin.(sessionSocket)
+		*sock.interruptID = id
+	}
+	allow(turn)
+	defer allow("")
+	return s.client.InterruptTurn(ctx, thread, turn)
 }
 
 // OpenPrivate creates a conversation or reconnects to a locally recorded

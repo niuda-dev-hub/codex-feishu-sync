@@ -28,6 +28,7 @@ const helpText = `直接发文字即可继续当前对话。已有会话沿用�
 /back　返回上一个会话
 /new　新建独立只读私聊
 /status　查看状态和排队数量
+/stop　查看本次私聊任务，确认后请求停止
 /approvals　审批记录与开关（仅共享会话）
 /queue　查看排队任务和任务编号
 /cancel 任务编号　撤回未提交消息
@@ -39,6 +40,9 @@ const helpText = `直接发文字即可继续当前对话。已有会话沿用�
 type privateThread struct{ ID, Title, Cursor string }
 type privateHistory struct {
 	Paused        bool
+	TaskStarted   int64
+	StopRequested bool
+	Delivery      *replyProgress `json:",omitempty"`
 	Approval      approvalState
 	Threads       []privateThread
 	Current       int
@@ -126,6 +130,15 @@ func (j *journal) privateCommand(text string) (string, bool) {
 			state = "会话中断，后台命令待核对，已暂停"
 		case j.AwaitTurn != "":
 			state = "已提交，等待回复"
+			if h.StopRequested {
+				state = "已请求停止，等待最终状态"
+			}
+			if h.Delivery != nil {
+				state = fmt.Sprintf("回复发送中 · 已确认 %d/%d 段", h.Delivery.Sent, h.Delivery.Total)
+			}
+			if h.TaskStarted > 0 {
+				state += fmt.Sprintf(" · 已提交 %s", max(time.Duration(0), time.Since(time.Unix(h.TaskStarted, 0))).Truncate(time.Second))
+			}
 		case h.Paused:
 			state = "已手动暂停"
 		case len(j.Queue) > 0:
@@ -153,7 +166,23 @@ func (j *journal) privateCommand(text string) (string, bool) {
 	}
 }
 
-func (j *journal) receivePrivate(ctx context.Context, req request, send sender, d *directory, writeCard cardWriter) (bool, error) {
+type taskController interface {
+	OwnsTurn(string, string) bool
+	InterruptSubmitted(context.Context, string, string) error
+}
+
+func (j *journal) canStop(c taskController) bool {
+	h := j.Private
+	if c == nil || h.Current <= 0 || h.Current > len(h.Threads) || h.Delivery != nil || h.StopRequested || j.Pending != "" || j.Interrupted != "" || j.AwaitTurn == "" {
+		return false
+	}
+	if e, ok := h.shared(h.Current); ok && (h.Review[e.ID] || j.checkShared(e) != nil) {
+		return false
+	}
+	return c.OwnsTurn(h.Threads[h.Current-1].ID, j.AwaitTurn)
+}
+
+func (j *journal) receivePrivate(ctx context.Context, req request, send sender, d *directory, writeCard cardWriter, control taskController) (bool, error) {
 	if j.Seen[req.ID] {
 		return false, nil
 	}
@@ -184,6 +213,10 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 	callback := strings.HasPrefix(req.ID, "card:")
 	prev := h.Actions
 	panel := callback && prev.Stamp != ""
+	openStop := req.Text == "/stop"
+	if openStop {
+		req.Text = "/status"
+	}
 	switch req.Text {
 	case "/menu", "/help", "/search", "/queue", "/approvals", "/status", "/commands":
 		panel = true
@@ -201,6 +234,29 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 	// and all selection/submission paths always perform fresh checks.
 	d.allowCache = callback && strings.HasPrefix(req.Text, "/history ")
 	reply, reset := d.command(ctx, j, req.Text)
+	if openStop && j.AwaitTurn == "" {
+		reply = "当前没有可停止的私聊任务。\n" + reply
+	}
+	if req.Text == "/stop-confirm" && panel && prev.MessageID != "" {
+		req.Text = "/status"
+		reply = "当前任务无法停止，请回原客户端核对。"
+		if j.canStop(control) {
+			// Commit the intent before sending. Never replay an uncertain interrupt.
+			h.StopRequested = true
+			j.Seen[req.ID] = true
+			if err := j.save(); err != nil {
+				return false, err
+			}
+			err := control.InterruptSubmitted(ctx, h.Threads[h.Current-1].ID, j.AwaitTurn)
+			reply = "停止请求已受理，请等待最终状态。后台命令可能仍在运行。"
+			if errors.Is(err, appserver.ErrUnavailable) {
+				h.StopRequested = false
+				reply = "未能确认该轮仍在运行，未发送停止请求。请刷新状态。"
+			} else if err != nil {
+				reply = "停止结果未知，不会自动重试，请在原客户端核对。"
+			}
+		}
+	}
 	d.allowCache = false
 	if reset && h.Paused {
 		reply += "\n私聊仍处于手动暂停状态。发送 /resume 恢复。"
@@ -225,9 +281,9 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 			card, err = d.page.card(&next)
 		case panel:
 			if stale || strings.HasPrefix(req.Text, "/search ") || req.Text == "/history" {
-				card, err = j.panel(&next, "/status", reply)
+				card, err = j.panel(&next, "/status", reply, j.canStop(control))
 			} else {
-				card, err = j.panel(&next, req.Text, reply)
+				card, err = j.panel(&next, req.Text, reply, j.canStop(control))
 			}
 		case callback && strings.HasPrefix(req.Text, "/info "):
 			n := parseNumber(strings.Fields(req.Text))
@@ -389,7 +445,7 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 				}
 			}
 			started := time.Now()
-			reset, err := j.receivePrivate(ctx, req, l.sendPrivate, d, l.writeCard)
+			reset, err := j.receivePrivate(ctx, req, l.sendPrivate, d, l.writeCard, s)
 			if m.Type == cardEvent {
 				ts, _ := eventMillis(m.Timestamp)
 				log.Printf("卡片回调到处理 %dms，处理耗时 %dms", started.UnixMilli()-ts, time.Since(started).Milliseconds())
@@ -414,7 +470,8 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			default:
 			}
 		}
-		collecting := j.AwaitTurn != ""
+		waitingFor := j.AwaitTurn
+		collecting := waitingFor != ""
 		if collecting && s == nil {
 			reader, err := j.openReplyReader(ctx, path, cwd)
 			if err != nil {
@@ -488,6 +545,9 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			}
 		}
 		if collecting && j.AwaitTurn == "" {
+			if err := j.finishStatus(ctx, waitingFor, l.writeCard); err != nil {
+				return err
+			}
 			// Close any read-only reader and repeat the normal permission checks
 			// before submitting the next queued message.
 			closeSession()

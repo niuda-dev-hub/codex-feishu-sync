@@ -66,7 +66,7 @@ func TestPrivateHistoryAndIsolation(t *testing.T) {
 		t.Fatal(err, sent)
 	}
 	for i := 0; i < 2; i++ {
-		if _, err = j.receivePrivate(t.Context(), request{"new", "/new"}, send, &directory{}, nil); err != nil {
+		if _, err = j.receivePrivate(t.Context(), request{"new", "/new"}, send, &directory{}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		j.lock.Close()

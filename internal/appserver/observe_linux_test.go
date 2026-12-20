@@ -263,3 +263,42 @@ func TestReconnectLoadedPrivateSession(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPrivateInterruptScope(t *testing.T) {
+	path := mockObserver(t, func(ws *websocket.Conn) {
+		expectRPC(t, ws, "thread/start", `{"thread":{"id":"dm"}}`)
+		expectRPC(t, ws, "turn/start", `{"turn":{"id":"own"}}`)
+		for _, id := range []string{"desktop", "own"} {
+			expectRPC(t, ws, "thread/read", `{"thread":{"id":"dm","status":{"type":"active"}}}`)
+			expectRPC(t, ws, "thread/turns/list", `{"data":[{"id":"`+id+`","status":"inProgress"}]}`)
+		}
+		got := expectRPC(t, ws, "turn/interrupt", "{}")
+		var p struct{ ThreadID, TurnID string }
+		if json.Unmarshal([]byte(got), &p) != nil || p.ThreadID != "dm" || p.TurnID != "own" {
+			t.Error("wrong target")
+		}
+		ws.ReadMessage()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	s, _, err := OpenPrivate(ctx, path, "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.Submit(ctx, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if s.client.InterruptTurn(ctx, "dm", "own") == nil || s.InterruptSubmitted(ctx, "other", "own") == nil || s.InterruptSubmitted(ctx, "dm", "other") == nil {
+		t.Fatal("unbound interrupt")
+	}
+	if s.InterruptSubmitted(ctx, "dm", "own") == nil {
+		t.Fatal("newer desktop turn")
+	}
+	if err = s.InterruptSubmitted(ctx, "dm", "own"); err != nil {
+		t.Fatal(err)
+	}
+	if s.client.InterruptTurn(ctx, "dm", "own") == nil {
+		t.Fatal("transport stayed open")
+	}
+}

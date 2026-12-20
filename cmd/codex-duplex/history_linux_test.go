@@ -183,7 +183,7 @@ func TestOneHistoryMessage(t *testing.T) {
 	}
 	send := func(context.Context, string, string) error { texts++; return nil }
 	run := func(r request) {
-		if _, err := j.receivePrivate(t.Context(), r, send, &d, write); err != nil {
+		if _, err := j.receivePrivate(t.Context(), r, send, &d, write, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

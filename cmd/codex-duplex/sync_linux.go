@@ -8,10 +8,21 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/zhangwei/codex-feishu-sync/internal/appserver"
 	"github.com/zhangwei/codex-feishu-sync/internal/events"
 )
+
+const replySize = 3000
+
+// Do not retain another plaintext copy of the reply. Match the complete
+// terminal rendering before resuming at a persisted chunk boundary.
+type replyProgress struct {
+	Turn        string
+	Digest      [32]byte
+	Sent, Total int
+}
 
 type session interface {
 	Status(context.Context) (string, error)
@@ -134,18 +145,50 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 			return nil
 		}
 		own := t.ID == j.AwaitTurn
-		text := []rune(render(t, own))
+		body := render(t, own)
+		text := []rune(body)
+		var delivery *replyProgress
+		if collecting && own && (len(text) > replySize || j.Private.Delivery != nil) {
+			digest := sha256.Sum256([]byte(body))
+			total := (len(text) + replySize - 1) / replySize
+			delivery = j.Private.Delivery
+			if delivery == nil {
+				delivery = &replyProgress{Turn: t.ID, Digest: digest, Total: total}
+				j.Private.Delivery = delivery
+				if err := j.save(); err != nil {
+					return err
+				}
+			}
+			if delivery.Turn != t.ID || delivery.Digest != digest || delivery.Total != total || delivery.Sent < 0 || delivery.Sent >= total {
+				return errors.New("分段回复内容变化，暂停发送，请核对原会话")
+			}
+		}
 		for n := 0; len(text) > 0; n++ {
-			size := min(len(text), 3000)
+			size := min(len(text), replySize)
+			if delivery != nil && n < delivery.Sent {
+				text = text[size:]
+				continue
+			}
 			key := sha256.Sum256(fmt.Appendf(nil, "%s/%s/%s/%d", j.Binding.Chat, j.Binding.Thread, t.ID, n))
 			if err := send(ctx, fmt.Sprintf("%x", key[:16]), string(text[:size])); err != nil {
 				return err
 			}
 			text = text[size:]
+			if delivery != nil && len(text) > 0 {
+				delivery.Sent = n + 1
+				if err := j.save(); err != nil {
+					return err
+				}
+			}
 		}
 		j.Cursor = t.ID
 		if own {
 			j.AwaitTurn = ""
+			if j.Private != nil {
+				j.Private.Delivery = nil
+				j.Private.TaskStarted = 0
+				j.Private.StopRequested = false
+			}
 		}
 		if t.Status == "interrupted" {
 			j.Interrupted = t.ID
@@ -175,6 +218,10 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 		return fmt.Errorf("提交结果未知，已冻结 %s，请核对会话，禁止自动重试", msg.ID)
 	}
 	j.AwaitTurn = turn
+	if j.Private != nil {
+		j.Private.TaskStarted = time.Now().Unix()
+		j.Private.StopRequested = false
+	}
 	j.Queue = j.Queue[1:]
 	j.Pending = ""
 	log.Print("Codex 已确认接收")
