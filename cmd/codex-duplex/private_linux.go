@@ -268,7 +268,7 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 					notifyPrivate(ctx, l, req.ID, "原目录或群绑定已变化，未提交。请重新选择会话。")
 					continue
 				}
-				if s == nil {
+				if s == nil && j.AwaitTurn == "" && j.Pending == "" && j.Interrupted == "" {
 					var err error
 					s, err = appserver.OpenShared(ctx, path, e.ID, e.CWD, true)
 					if err != nil {
@@ -309,6 +309,16 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 				closeSession()
 			default:
 			}
+		}
+		collecting := j.AwaitTurn != ""
+		if collecting && s == nil {
+			reader, err := j.openReplyReader(ctx, path, cwd)
+			if err != nil {
+				log.Print("私聊回复只读重连失败，保留已确认轮次，稍后重试")
+				timer.Reset(10 * time.Second)
+				continue
+			}
+			s = reader
 		}
 		if s == nil {
 			var id string
@@ -368,6 +378,13 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			timer.Reset(8 * time.Second)
 			continue
 		}
+		if collecting && j.AwaitTurn == "" {
+			// Close any read-only reader and repeat the normal permission checks
+			// before submitting the next queued message.
+			closeSession()
+			timer.Reset(0)
+			continue
+		}
 		if _, shared := h.shared(h.Current); shared && len(j.Queue) == 0 && j.AwaitTurn == "" {
 			closeSession()
 		}
@@ -380,4 +397,21 @@ func notifyPrivate(ctx context.Context, l *lark, id, text string) {
 	if err := l.sendPrivate(ctx, fmt.Sprintf("%x", key[:16]), text); err != nil {
 		log.Print("私聊状态发送未确认")
 	}
+}
+
+// openReplyReader never starts or resumes a thread. Even if the daemon
+// disconnected after accepting a turn, only the saved thread can be read.
+func (j *journal) openReplyReader(ctx context.Context, path, cwd string) (*appserver.Session, error) {
+	h := j.Private
+	if h == nil || h.Current < 1 || h.Current > len(h.Threads) || j.AwaitTurn == "" || j.Pending != "" || j.Interrupted != "" {
+		return nil, appserver.ErrUnavailable
+	}
+	id := h.Threads[h.Current-1].ID
+	if e, shared := h.shared(h.Current); shared {
+		if e.ID != id || h.Review[id] || j.checkShared(e) != nil {
+			return nil, appserver.ErrUnavailable
+		}
+		cwd = e.CWD
+	}
+	return appserver.OpenShared(ctx, path, id, cwd, false)
 }

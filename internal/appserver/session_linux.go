@@ -25,6 +25,7 @@ const (
 	groupAccess access = iota
 	privateAccess
 	sharedAccess
+	previewAccess
 	catalogAccess
 )
 
@@ -42,7 +43,7 @@ func (s sessionSocket) Write(data []byte) (int, error) {
 	switch m.Method {
 	case "initialize", "initialized":
 	case "thread/list":
-		if s.mode != catalogAccess && s.mode != sharedAccess {
+		if s.mode != catalogAccess && s.mode != sharedAccess && s.mode != previewAccess {
 			return 0, errors.New("discovery unavailable")
 		}
 	case "thread/start":
@@ -50,6 +51,9 @@ func (s sessionSocket) Write(data []byte) (int, error) {
 			return 0, errors.New("cannot create thread")
 		}
 	case "thread/resume", "thread/read", "thread/turns/list", "turn/start":
+		if s.mode == previewAccess && (m.Method == "turn/start" || m.Method == "thread/resume") {
+			return 0, errors.New("read-only history connection")
+		}
 		if s.id == "" || (m.Method == "thread/resume" && s.mode != privateAccess && s.mode != sharedAccess) {
 			return 0, errors.New("unavailable on this socket")
 		}

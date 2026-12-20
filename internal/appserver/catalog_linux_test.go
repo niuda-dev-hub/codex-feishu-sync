@@ -93,6 +93,14 @@ func TestSharedInheritsOriginalSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer s.Close()
+			if mode == "preview" {
+				if _, err := s.Submit(t.Context(), "blocked"); err == nil {
+					t.Fatal("preview allowed submission")
+				}
+				if _, err := s.call(t.Context(), "thread/resume", map[string]string{"threadId": "original"}); err == nil {
+					t.Fatal("preview allowed resume")
+				}
+			}
 			if mode == "active" || mode == "preview" {
 				return
 			}

@@ -104,7 +104,10 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 	if err != nil {
 		return err
 	}
-	if status != "idle" {
+	// A subsequent desktop turn may already be active, or the daemon
+	// may have unloaded the thread. Read only the acknowledged DM turn.
+	collecting := j.Private != nil && j.AwaitTurn != ""
+	if status != "idle" && !(collecting && (status == "active" || status == "notLoaded")) {
 		if !j.Initialized {
 			return errors.New("first binding needs a loaded idle test thread")
 		}
@@ -153,7 +156,8 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 		}
 		log.Printf("已同步一轮，状态 %s", t.Status)
 	}
-	if j.Pending != "" || j.AwaitTurn != "" || j.Interrupted != "" || len(j.Queue) == 0 {
+	// A recovery reader cannot submit the next queued task.
+	if collecting || j.Pending != "" || j.AwaitTurn != "" || j.Interrupted != "" || len(j.Queue) == 0 {
 		return nil
 	}
 	// Recheck after potentially slow Feishu sends.

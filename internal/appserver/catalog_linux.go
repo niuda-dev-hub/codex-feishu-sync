@@ -94,7 +94,11 @@ func OpenShared(ctx context.Context, path, id, cwd string, resume bool) (*Sessio
 	if id == "" || !filepath.IsAbs(cwd) {
 		return nil, ErrUnavailable
 	}
-	s, err := connect(ctx, path, id, sharedAccess)
+	mode := previewAccess
+	if resume {
+		mode = sharedAccess
+	}
+	s, err := connect(ctx, path, id, mode)
 	if err != nil {
 		return nil, err
 	}
