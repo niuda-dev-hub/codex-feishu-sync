@@ -27,11 +27,16 @@ const helpText = `直接发文字即可继续当前对话。已有会话沿用�
 /back　返回上一个会话
 /new　新建独立只读私聊
 /status　查看状态和排队数量
+/queue　查看排队任务和任务编号
+/cancel 任务编号　撤回未提交消息
+/pause　暂停私聊提交，已提交任务继续
+/resume　恢复私聊队列
 
 不要发送密码、密钥或敏感对话。`
 
 type privateThread struct{ ID, Title, Cursor string }
 type privateHistory struct {
+	Paused        bool
 	Threads       []privateThread
 	Current       int
 	Previous      int
@@ -72,6 +77,8 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		return helpText, false
 	}
 	switch fields[0] {
+	case "/queue", "/cancel", "/pause", "/resume":
+		return j.queueCommand(fields), false
 	case "/new", "/use":
 		if j.Pending != "" || j.AwaitTurn != "" || j.Interrupted != "" || len(j.Queue) > 0 {
 			return "当前还有待处理任务，暂时无法切换。请查看 /status。", false
@@ -113,6 +120,8 @@ func (j *journal) privateCommand(text string) (string, bool) {
 			state = "会话中断，后台命令待核对，已暂停"
 		case j.AwaitTurn != "":
 			state = "已提交，等待回复"
+		case h.Paused:
+			state = "已手动暂停"
 		case len(j.Queue) > 0:
 			state = "等待提交"
 		}
@@ -120,7 +129,16 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		if _, ok := h.shared(h.Current); ok {
 			mode = "共享会话 · 沿用原权限"
 		}
-		return fmt.Sprintf("%s\n%s · 排队 %d 条\n%s", name, state, len(j.Queue), mode), false
+		if e, ok := h.shared(h.Current); ok && h.Review[e.ID] {
+			state += " · 权限待核对"
+		}
+		if h.Paused {
+			mode += "\n提交已暂停 · /resume 恢复"
+		}
+		if len(j.Queue) > 0 {
+			mode += "\n/queue 查看或撤回"
+		}
+		return fmt.Sprintf("%s\n%s · 队列 %d 条\n%s", name, state, len(j.Queue), mode), false
 	default:
 		return helpText, false
 	}
@@ -131,7 +149,25 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 		return false, nil
 	}
 	if !strings.HasPrefix(req.Text, "/") {
-		return false, j.enqueue(req)
+		if err := j.enqueue(req); err != nil {
+			return false, err
+		}
+		shared, ok := j.Private.shared(j.Private.Current)
+		if j.Private.Paused || j.Pending != "" || j.Interrupted != "" || j.AwaitTurn != "" || len(j.Queue) > 1 || (ok && shared.Status == "active") {
+			key := sha256.Sum256([]byte("queued:" + req.ID))
+			ref := queueRef(req.ID)
+			note := "已排队 " + ref + "，提交前可发送 /cancel " + ref
+			if j.Private.Paused {
+				note += "\n已手动暂停，发送 /resume 恢复。"
+			}
+			if j.Pending != "" || j.Interrupted != "" {
+				note += "\n当前任务待核对，队列已暂停。"
+			}
+			if err := send(ctx, fmt.Sprintf("%x", key[:16]), note); err != nil {
+				log.Print("排队提示发送未确认")
+			}
+		}
+		return false, nil
 	}
 	d.page = nil
 	d.canEnter = false
@@ -146,6 +182,9 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 	d.allowCache = callback && strings.HasPrefix(req.Text, "/history ")
 	reply, reset := d.command(ctx, j, req.Text)
 	d.allowCache = false
+	if reset && h.Paused {
+		reply += "\n私聊仍处于手动暂停状态。发送 /resume 恢复。"
+	}
 	selecting := reset
 	if selecting && prev.MessageID != "" && prev.Until >= time.Now().Unix() {
 		h.Filter, h.Query = prev.Filter, prev.Query
@@ -268,7 +307,7 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 					notifyPrivate(ctx, l, req.ID, "原目录或群绑定已变化，未提交。请重新选择会话。")
 					continue
 				}
-				if s == nil && j.AwaitTurn == "" && j.Pending == "" && j.Interrupted == "" {
+				if !h.Paused && s == nil && j.AwaitTurn == "" && j.Pending == "" && j.Interrupted == "" {
 					var err error
 					s, err = appserver.OpenShared(ctx, path, e.ID, e.CWD, true)
 					if err != nil {
@@ -293,14 +332,14 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			if err != nil {
 				return err
 			}
-			if reset {
+			if reset || (h.Paused && j.AwaitTurn == "") {
 				closeSession()
 			}
 			timer.Reset(0)
 			continue
 		case <-timer.C:
 		}
-		if j.Pending != "" || j.Interrupted != "" || (len(j.Queue) == 0 && j.AwaitTurn == "") {
+		if j.Pending != "" || j.Interrupted != "" || ((h.Paused || len(j.Queue) == 0) && j.AwaitTurn == "") {
 			continue
 		}
 		if s != nil {

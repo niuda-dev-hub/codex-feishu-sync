@@ -276,6 +276,10 @@ func (d *directory) command(ctx context.Context, j *journal, text string) (strin
 		old, wasShared := h.shared(n)
 		rows, err := d.refresh(ctx, j)
 		if err != nil {
+			if f[0] == "/status" || f[0] == "/current" {
+				status, _ := j.privateCommand("/status")
+				return status + "\n暂时无法读取远端会话，以上为本机队列状态。", false
+			}
 			return "无法核对会话目录，未切换。请稍后重试。", false
 		}
 		for _, row := range rows {
@@ -301,6 +305,10 @@ func (d *directory) command(ctx context.Context, j *journal, text string) (strin
 				return "工作目录已变化，请重新查看历史会话。", false
 			}
 			return j.privateCommand(fmt.Sprintf("/use %d", n))
+		}
+		if f[0] == "/status" || f[0] == "/current" {
+			status, _ := j.privateCommand("/status")
+			return status + "\n当前会话不在可见索引中。", false
 		}
 		return "会话已归档或不在当前账号索引中，未切换。", false
 	default:

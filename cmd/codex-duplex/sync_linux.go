@@ -157,7 +157,7 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 		log.Printf("已同步一轮，状态 %s", t.Status)
 	}
 	// A recovery reader cannot submit the next queued task.
-	if collecting || j.Pending != "" || j.AwaitTurn != "" || j.Interrupted != "" || len(j.Queue) == 0 {
+	if collecting || (j.Private != nil && j.Private.Paused) || j.Pending != "" || j.AwaitTurn != "" || j.Interrupted != "" || len(j.Queue) == 0 {
 		return nil
 	}
 	// Recheck after potentially slow Feishu sends.
