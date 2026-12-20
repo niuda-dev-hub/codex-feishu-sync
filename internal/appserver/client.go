@@ -279,22 +279,7 @@ func (c *Client) readLoop(reader io.Reader) {
 			}
 			continue
 		}
-		if len(message.ID) == 0 {
-			continue
-		}
-		key := strings.Trim(string(message.ID), `"`)
-		c.pendingMu.Lock()
-		resultCh := c.pending[key]
-		delete(c.pending, key)
-		c.pendingMu.Unlock()
-		if resultCh == nil {
-			continue
-		}
-		if message.Error != nil {
-			resultCh <- rpcResult{err: fmt.Errorf("app-server %s (%d): %s", "request failed", message.Error.Code, message.Error.Message)}
-		} else {
-			resultCh <- rpcResult{result: message.Result}
-		}
+		c.deliverResponse(message)
 	}
 	if err := scanner.Err(); err != nil {
 		c.pendingMu.Lock()
@@ -345,4 +330,23 @@ func (c *Client) write(value any) error {
 		return fmt.Errorf("write app-server request: %w", err)
 	}
 	return nil
+}
+
+func (c *Client) deliverResponse(message rpcMessage) {
+	if len(message.ID) == 0 {
+		return
+	}
+	key := strings.Trim(string(message.ID), `"`)
+	c.pendingMu.Lock()
+	resultCh := c.pending[key]
+	delete(c.pending, key)
+	c.pendingMu.Unlock()
+	if resultCh == nil {
+		return
+	}
+	if message.Error != nil {
+		resultCh <- rpcResult{err: fmt.Errorf("app-server %s (%d): %s", "request failed", message.Error.Code, message.Error.Message)}
+	} else {
+		resultCh <- rpcResult{result: message.Result}
+	}
 }

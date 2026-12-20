@@ -1,0 +1,168 @@
+package appserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func TestObserverBlocksWrites(t *testing.T) {
+	for _, data := range []string{`{"method":"thread/resume"}`, `{"method":"turn/start"}`, `{"method":"turn/interrupt"}`, `{"id":1,"result":{}}`, `{"id":1,"error":{}}`} {
+		if _, err := (observerSocket{}).Write([]byte(data)); err == nil {
+			t.Fatalf("allowed %s", data)
+		}
+	}
+}
+
+func TestObserverRejectsSharedSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := os.Chmod(path, 0660); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := dialLocal(t.Context(), path); err == nil {
+		c.Close()
+		t.Fatal("shared socket accepted")
+	}
+}
+
+func mockObserver(t *testing.T, run func(*websocket.Conn)) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		l.Close()
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		u := websocket.Upgrader{}
+		ws, err := u.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+		expectRPC(t, ws, "initialize", `{}`)
+		expectRPC(t, ws, "initialized", "")
+		run(ws)
+	})}
+	go server.Serve(l)
+	t.Cleanup(func() {
+		server.Close()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("mock did not finish")
+		}
+	})
+	return path
+}
+
+func expectRPC(t *testing.T, ws *websocket.Conn, method, result string) string {
+	t.Helper()
+	var msg rpcMessage
+	if err := ws.ReadJSON(&msg); err != nil {
+		t.Error(err)
+		return ""
+	}
+	if msg.Method != method {
+		t.Errorf("expected %s, got %s", method, msg.Method)
+	}
+	if result != "" {
+		if err := ws.WriteJSON(rpcMessage{ID: msg.ID, Result: json.RawMessage(result)}); err != nil {
+			t.Error(err)
+		}
+	}
+	return string(msg.Params)
+}
+
+func TestObserverList(t *testing.T) {
+	path := mockObserver(t, func(ws *websocket.Conn) {
+		p := expectRPC(t, ws, "thread/list", `{"data":[{"id":"a","source":"cli","preview":"private","status":{"type":"idle"}}],"nextCursor":"next"}`)
+		var params struct {
+			UseStateDbOnly bool
+			Cursor         string
+		}
+		if json.Unmarshal([]byte(p), &params) != nil || !params.UseStateDbOnly {
+			t.Error(p)
+		}
+		p = expectRPC(t, ws, "thread/list", `{"data":[]}`)
+		if json.Unmarshal([]byte(p), &params) != nil || params.Cursor != "next" {
+			t.Error(p)
+		}
+		// Keep the socket open until the observer disconnects.
+		if _, _, err := ws.ReadMessage(); err == nil {
+			t.Error("unexpected request")
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var got []ThreadSummary
+	err := Observe(ctx, path, "", func(item ThreadSummary) error { got = append(got, item); return nil })
+	if err != nil || !reflect.DeepEqual(got, []ThreadSummary{{"a", "cli", "idle"}}) {
+		t.Fatal(got, err)
+	}
+}
+
+func TestObserverWatch(t *testing.T) {
+	path := mockObserver(t, func(ws *websocket.Conn) {
+		p := expectRPC(t, ws, "thread/read", `{"thread":{"id":"a","status":{"type":"idle"}}}`)
+		if p != `{"includeTurns":false,"threadId":"a"}` {
+			t.Error(p)
+		}
+		for _, msg := range []string{
+			`{"id":4,"method":"item/commandExecution/requestApproval"}`,
+			`{"method":"thread/status/changed","params":{"threadId":"a"}}`,
+		} {
+			if err := ws.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
+				t.Error(err)
+			}
+		}
+		expectRPC(t, ws, "thread/read", `{"thread":{"id":"a","status":{"type":"active"}}}`)
+		if _, _, err := ws.ReadMessage(); err == nil {
+			t.Error("unexpected request")
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var got []string
+	err := Observe(ctx, path, "a", func(item ThreadSummary) error {
+		got = append(got, item.Status)
+		if len(got) == 2 {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(got, []string{"idle", "active"}) {
+		t.Fatal(got, err)
+	}
+}
+
+func TestObserverDisconnect(t *testing.T) {
+	path := mockObserver(t, func(ws *websocket.Conn) { expectRPC(t, ws, "thread/read", "") })
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	err := Observe(ctx, path, "a", func(ThreadSummary) error { t.Fatal("unexpected output"); return nil })
+	if err == nil || ctx.Err() != nil {
+		t.Fatal("expected prompt disconnect", err)
+	}
+}

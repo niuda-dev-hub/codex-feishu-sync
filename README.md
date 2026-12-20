@@ -2,6 +2,26 @@
 
 Codex Feishu Sync 是一个可单独安装的 Codex 插件与本地 Go 桥接服务。它为每个 Codex thread 绑定一个飞书群，在 Codex 与飞书之间同步可见消息、运行状态、工具输出和需要人工处理的审批或问题。所有 Codex thread 通过 `thread_id` 独立路由；内部推理不会转发。
 
+## Linux 只读验证（第一阶段）
+
+已有 Codex App Server 的机器可单独使用 `codex-observe`。需要 Go 1.24 或更高版本。下文的桥接服务安装步骤会启用其他功能，**只读验证请跳过安装和服务配置**。
+
+```bash
+# 列出当前账号索引中的未归档交互会话，输出 JSON Lines
+go run ./cmd/codex-observe
+
+# 用上一步选定的测试会话 ID 替换占位符
+go run ./cmd/codex-observe -thread '<thread-id>' -duration 30s
+```
+
+默认连接 `$CODEX_HOME/app-server-control/app-server-control.sock`，未设置 `CODEX_HOME` 时使用 `~/.codex`。可用 `-socket` 指定路径。目标须为当前用户的私有 Unix Socket，连接时还会校验对端 UID。连接失败或断线即退出，不启动子服务，不自动重连。
+
+只发送初始化握手、`thread/list` 和不带对话历史的 `thread/read`。输出仅包含 ID、来源和状态。来源标签无法判断客户端操作系统。请勿公开真实会话 ID。此命令不连接飞书、不处理审批、不写入桥接队列。
+
+指定 ID 后先输出一次状态，随后只输出变化。收到该会话的 `thread/status/changed` 通知时立即重读，并每 3 秒校正一次。Codex 0.179.0 没有独立的只读订阅接口，此命令不调用 `thread/resume`。若服务端不推送通知，短暂状态可能漏掉。可在另一个客户端操作专用测试会话，核对两端的状态变化。
+
+默认 30 秒后结束，也可按 Ctrl+C。无需卸载或停用服务。以下功能和安装说明仅适用于原有的 `codex-feishu`。
+
 ## 功能
 
 - 支持飞书和 Lark，使用官方 Go Channel SDK 建立 WebSocket 长连接。
