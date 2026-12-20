@@ -125,7 +125,7 @@ func (p historyPage) card(actions *cardActions) (string, error) {
 		}
 		els = append(els, component{"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "4px", "background_style": bg, "columns": cols})
 	}
-	nav := []component{actions.button("菜单", "/menu", false)}
+	nav := []component{actions.button("更多功能", "/menu", false)}
 	if p.Page > 1 {
 		nav = append(nav, actions.button("上一页", fmt.Sprintf("/page %d", p.Page-1), false))
 	}

@@ -4,7 +4,7 @@ Codex Feishu Sync 是一个可单独安装的 Codex 插件与本地 Go 桥接服
 
 ## 机器人私聊
 
-[私聊与菜单说明](docs/private.md)介绍新对话、历史会话、会话状态和使用帮助。可以直接发文字，新对话使用独立只读工作区，历史会话支持接续同一 App Server 中的 Codex Desktop 和 CLI 会话，沿用原权限。默认不开启，需要单独运行 `codex-duplex -private`。共享会话可单独开启私聊审批，使用前请阅读[权限与审批范围](docs/private.md)。
+[私聊与菜单说明](docs/private.md)介绍新对话、历史会话、会话状态、更多功能和使用帮助。可以直接发文字，新对话使用独立只读工作区，历史会话支持接续同一 App Server 中的 Codex Desktop 和 CLI 会话，沿用原权限。默认不开启，需要单独运行 `codex-duplex -private`。共享会话可单独开启私聊审批，使用前请阅读[权限与审批范围](docs/private.md)。
 
 ## Linux 双向联调（第二阶段）
 

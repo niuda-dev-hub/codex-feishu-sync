@@ -152,7 +152,7 @@ func (j *journal) missedCard(ctx context.Context, l *lark, c *cardActions, cmd s
 		}
 		els = append(els, menuText(label), c.confirm("补回", m.restoreCommand(), "补回到「"+name+"」。文字任务先暂停，单独的附件仅暂存。"))
 	}
-	nav := []component{c.button("菜单", "/menu", false), c.button("任务队列", "/queue", false)}
+	nav := []component{c.button("更多功能", "/menu", false), c.button("任务队列", "/queue", false)}
 	if page > 1 {
 		nav = append(nav, c.button("上一页", fmt.Sprintf("/missed %d", page-1), false))
 	}

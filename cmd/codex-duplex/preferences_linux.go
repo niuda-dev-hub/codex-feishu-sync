@@ -67,7 +67,7 @@ func (j *journal) optionsCard(ctx context.Context, d *directory, c *cardActions,
 	title := "会话管理"
 	var els []component
 	var note string
-	home := c.button("返回菜单", "/menu", false)
+	home := c.button("返回更多功能", "/menu", false)
 	switch f[0] {
 	case "/manage", "/pin", "/favorite", "/rename", "/unalias":
 		n, msg := h.manage(f)

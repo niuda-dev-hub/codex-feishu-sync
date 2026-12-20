@@ -18,12 +18,15 @@ import (
 const menuEvent = "application.bot.menu_v6"
 const helpText = `直接发文字即可继续当前对话。已有会话沿用原目录和权限，其他客户端可见，默认在原客户端审批。
 
-/menu　打开命令菜单
+/menu　打开更多功能
+/help　查看使用帮助
+/commands　查看全部命令
 /missed　检查近 24 小时漏收消息
 /discard　清空尚未提交的暂存附件
 /manage 编号　收藏、置顶或重命名
 /model　选择模型与推理强度
 /history　查看桌面、CLI 和飞书会话
+/page 2　查看历史列表第 2 页
 /search 关键词　搜索标题和工作目录
 /info 2　查看第 2 号会话摘要
 /use 2　进入第 2 号会话
@@ -252,7 +255,7 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 	}
 	stale := callback && prev.Stamp != "" && menuMutation(req.Text) && prev.Stamp != j.menuStamp()
 	if stale {
-		req.Text = "/menu"
+		req.Text = "/stale"
 	}
 	if callback {
 		h.Filter, h.Query = prev.Filter, prev.Query
@@ -289,7 +292,7 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 		reply += "\n私聊仍处于手动暂停状态。发送 /resume 恢复。"
 	}
 	if stale {
-		reply = "会话或队列已变化，本次操作未执行。请在新菜单中重新选择。"
+		reply = "会话或队列已变化，本次操作未执行。请核对后重新选择。"
 	}
 	selecting := reset && !panel
 	if selecting && prev.Stamp == "" && prev.MessageID != "" && prev.Until >= time.Now().Unix() {
@@ -311,7 +314,7 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 		case d.page != nil:
 			card, err = d.page.card(&next)
 		case panel:
-			if stale || strings.HasPrefix(req.Text, "/search ") || req.Text == "/history" {
+			if strings.HasPrefix(req.Text, "/search ") || req.Text == "/history" {
 				card, err = j.panel(&next, "/status", reply, j.canStop(control))
 			} else {
 				card, err = j.panel(&next, req.Text, reply, j.canStop(control))

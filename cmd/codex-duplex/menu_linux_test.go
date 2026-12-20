@@ -49,8 +49,8 @@ func TestCommandMenu(t *testing.T) {
 			t.Fatal("direct mutation")
 		}
 	}
-	run(request{"menu:open", "/help"})
-	for _, label := range []string{"任务队列", "审批管理", "会话状态", "搜索会话", "历史会话", "最近对话", "命令说明"} {
+	run(request{"menu:open", "/menu"})
+	for _, label := range []string{"任务队列", "审批管理", "会话管理", "搜索会话", "模型设置", "最近对话", "漏收检查"} {
 		if !strings.Contains(card, label) {
 			t.Fatal(label)
 		}
@@ -213,5 +213,58 @@ func TestFinishOnlyWatchedStatus(t *testing.T) {
 	}
 	if calls != 1 || a.WatchTurn != "" {
 		t.Fatal("duplicate or missed completion")
+	}
+}
+
+func TestDistinctPrivatePanels(t *testing.T) {
+	j := featureJournal(t)
+	j.AwaitTurn = "active"
+	j.Private.Threads[0].ID = "thread"
+	j.Private.HasPrevious = true
+	d := &directory{list: func(context.Context, string) ([]appserver.Entry, error) { return nil, nil }}
+	var title string
+	count := 0
+	write := func(_ context.Context, _, id, body string) (string, error) {
+		if count > 0 && id != "same" {
+			t.Fatal("navigation created another card")
+		}
+		count++
+		var card struct {
+			Header struct{ Title struct{ Content string } }
+		}
+		if err := json.Unmarshal([]byte(body), &card); err != nil {
+			t.Fatal(err)
+		}
+		title = card.Header.Title.Content
+		return "same", nil
+	}
+	for _, tc := range []struct {
+		cmd, title string
+		buttons    []string
+	}{
+		{"/help", "使用帮助", []string{"/commands"}},
+		{"/commands", "命令说明", []string{"/help"}},
+		{"/status", "会话状态", []string{"/status", "/stop-confirm"}},
+		{"/menu", "更多功能", []string{"/queue", "/approvals", "/search", "/recent", "/model", "/manage", "/missed", "/back"}},
+	} {
+		if _, err := j.receivePrivate(t.Context(), request{"menu:" + tc.cmd, tc.cmd}, nil, d, write, &testControl{}); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]bool{}
+		for _, cmd := range tc.buttons {
+			want[cmd] = true
+		}
+		for _, cmd := range j.Private.Actions.Commands {
+			if !want[cmd] {
+				t.Fatalf("%s: unexpected or duplicate %s", tc.cmd, cmd)
+			}
+			delete(want, cmd)
+		}
+		if title != tc.title || len(want) > 0 {
+			t.Fatalf("%s: got %s, missing %v", tc.cmd, title, want)
+		}
+	}
+	if j.Private.Actions.WatchTurn != "" {
+		t.Fatal("leaving status must stop watching")
 	}
 }
