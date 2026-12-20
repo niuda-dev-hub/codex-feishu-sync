@@ -207,3 +207,59 @@ func TestBoundSession(t *testing.T) {
 		t.Fatal(id, err)
 	}
 }
+
+func TestPrivateSession(t *testing.T) {
+	path := mockObserver(t, func(ws *websocket.Conn) {
+		start := expectRPC(t, ws, "thread/start", `{"thread":{"id":"new"}}`)
+		var cfg struct {
+			Sandbox        string
+			ApprovalPolicy string
+		}
+		if json.Unmarshal([]byte(start), &cfg) != nil || cfg.Sandbox != "read-only" || cfg.ApprovalPolicy != "never" {
+			t.Error("wrong policy")
+		}
+		p := expectRPC(t, ws, "turn/start", `{"turn":{"id":"one"}}`)
+		var params struct {
+			ThreadID      string
+			SandboxPolicy struct {
+				Type          string
+				NetworkAccess bool
+			}
+		}
+		if json.Unmarshal([]byte(p), &params) != nil || params.ThreadID != "new" || params.SandboxPolicy.Type != "readOnly" || params.SandboxPolicy.NetworkAccess {
+			t.Error("wrong turn policy")
+		}
+		ws.ReadMessage()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	s, id, err := OpenPrivate(ctx, path, "", t.TempDir())
+	if err != nil || id != "new" {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err = s.client.StartTurn(ctx, "other", "test"); err == nil {
+		t.Fatal("cross-thread write")
+	}
+	if _, err = s.Submit(ctx, "test"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReconnectLoadedPrivateSession(t *testing.T) {
+	path := mockObserver(t, func(ws *websocket.Conn) {
+		expectRPC(t, ws, "thread/read", `{"thread":{"id":"fresh","status":{"type":"idle"}}}`)
+		expectRPC(t, ws, "turn/start", `{"turn":{"id":"one"}}`)
+		ws.ReadMessage()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	s, id, err := OpenPrivate(ctx, path, "fresh", t.TempDir())
+	if err != nil || id != "fresh" {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Submit(ctx, "test"); err != nil {
+		t.Fatal(err)
+	}
+}

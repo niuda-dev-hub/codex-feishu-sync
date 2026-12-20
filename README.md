@@ -2,6 +2,10 @@
 
 Codex Feishu Sync 是一个可单独安装的 Codex 插件与本地 Go 桥接服务。它为每个 Codex thread 绑定一个飞书群，在 Codex 与飞书之间同步可见消息、运行状态、工具输出和需要人工处理的审批或问题。所有 Codex thread 通过 `thread_id` 独立路由；内部推理不会转发。
 
+## 机器人私聊
+
+[私聊与菜单说明](docs/private.md)介绍新对话、历史会话、会话状态和使用帮助。私聊使用独立只读工作区，可以直接发文字。默认不开启，需要单独运行 `codex-duplex -private`。
+
 ## Linux 双向联调（第二阶段）
 
 [专用测试群使用说明](docs/duplex.md)介绍如何用 `codex-duplex` 连接已有 App Server。只支持显式绑定一个测试会话与一个私有群，默认前台运行 15 分钟。该入口使用独立的 lark-cli 配置，不需要运行旧版 setup 或安装系统服务。

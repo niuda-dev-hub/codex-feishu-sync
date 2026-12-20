@@ -42,7 +42,7 @@ type members struct {
 func (m members) valid(b binding) bool {
 	return !m.More && len(m.Truncations) == 0 && len(m.Users) == 1 && m.Users[0].ID == b.Owner && len(m.Bots) == 1 && m.Bots[0].App == b.App && m.Bots[0].ID != ""
 }
-func (l *lark) verify(ctx context.Context) error {
+func (l *lark) verifyProfile(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	profile, err := l.command(ctx, "whoami").Output()
@@ -52,6 +52,14 @@ func (l *lark) verify(ctx context.Context) error {
 	if err != nil || json.Unmarshal(profile, &identity) != nil || identity.App != l.App {
 		return errors.New("飞书 profile 与指定应用不匹配")
 	}
+	return nil
+}
+func (l *lark) verify(ctx context.Context) error {
+	if err := l.verifyProfile(ctx); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
 	data, err := l.command(ctx, "im", "+chat-members-list", "--as", "bot", "--chat-id", l.Chat, "--page-all").Output()
 	var r struct {
 		OK   bool
@@ -67,9 +75,18 @@ func (l *lark) send(ctx context.Context, key, text string) error {
 	if err := l.verify(ctx); err != nil {
 		return err
 	}
+	return l.sendText(ctx, "--chat-id", l.Chat, key, text)
+}
+func (l *lark) sendPrivate(ctx context.Context, key, text string) error {
+	if err := l.verifyProfile(ctx); err != nil {
+		return err
+	}
+	return l.sendText(ctx, "--user-id", l.Owner, key, text)
+}
+func (l *lark) sendText(ctx context.Context, flag, recipient, key, text string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := l.command(ctx, "im", "+messages-send", "--as", "bot", "--chat-id", l.Chat, "--idempotency-key", key, "--text", "-")
+	cmd := l.command(ctx, "im", "+messages-send", "--as", "bot", flag, recipient, "--idempotency-key", key, "--text", "-")
 	cmd.Stdin = strings.NewReader(text)
 	data, err := cmd.Output()
 	var r struct{ OK bool }
@@ -81,6 +98,11 @@ func (l *lark) send(ctx context.Context, key, text string) error {
 
 type incoming struct {
 	Type       string
+	AppID      string `json:"app_id"`
+	EventID    string `json:"event_id"`
+	EventKey   string `json:"event_key"`
+	Operator   string `json:"operator_open_id"`
+	Timestamp  string `json:"timestamp"`
 	ID         string `json:"message_id"`
 	Chat       string `json:"chat_id"`
 	ChatType   string `json:"chat_type"`
@@ -120,11 +142,14 @@ func (l *lark) parse(m incoming, since int64) (request, bool) {
 
 // The CLI owns the app credential. Never pass message bodies in argv.
 func (l *lark) listen(ctx context.Context, out chan<- incoming) error {
+	return l.consume(ctx, "im.message.receive_v1", out)
+}
+func (l *lark) consume(ctx context.Context, key string, out chan<- incoming) error {
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		return errors.New("event stream needs a deadline")
 	}
-	cmd := l.command(ctx, "event", "consume", "im.message.receive_v1", "--as", "bot", "--timeout", time.Until(deadline).String())
+	cmd := l.command(ctx, "event", "consume", key, "--as", "bot", "--timeout", time.Until(deadline).String())
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 4 * time.Second
 	stdout, err := cmd.StdoutPipe()
@@ -142,7 +167,7 @@ func (l *lark) listen(ctx context.Context, out chan<- incoming) error {
 	go func() {
 		scan := bufio.NewScanner(stderr)
 		for scan.Scan() {
-			if strings.Contains(scan.Text(), "[event] ready event_key=im.message.receive_v1") {
+			if strings.Contains(scan.Text(), "[event] ready event_key="+key) {
 				ready <- true
 				break
 			}
@@ -167,7 +192,7 @@ func (l *lark) listen(ctx context.Context, out chan<- incoming) error {
 		cmd.Process.Kill()
 		return errors.New("飞书事件订阅超时")
 	}
-	log.Print("飞书事件已就绪")
+	log.Printf("飞书事件已就绪 %s", key)
 	scan := bufio.NewScanner(stdout)
 	scan.Buffer(make([]byte, 65536), 4<<20)
 	for scan.Scan() {

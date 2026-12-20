@@ -42,8 +42,16 @@ func run() error {
 	discard := flag.String("discard-uncertain", "", "retire this uncertain message ID after manual verification, never resubmit")
 	recoverID := flag.String("recover-message", "", "recover one missed Feishu message by ID")
 	statusOnly := flag.Bool("status", false, "show local queue counts without starting the bridge")
+	private := flag.Bool("private", false, "owner-only private chat, independent of group bindings")
 	flag.Parse()
-	if flag.NArg() != 0 || l.profile == "" || !strings.HasPrefix(l.App, "cli_") || !strings.HasPrefix(l.Chat, "oc_") || !strings.HasPrefix(l.Owner, "ou_") || l.Thread == "" || *duration <= 0 {
+	if *private {
+		if l.Chat != "" || l.Thread != "" || *recoverID != "" {
+			return errors.New("私聊模式不能指定群、会话或群消息")
+		}
+		l.Chat = "private"
+		l.Thread = "private"
+	}
+	if flag.NArg() != 0 || l.profile == "" || !strings.HasPrefix(l.App, "cli_") || (!*private && !strings.HasPrefix(l.Chat, "oc_")) || !strings.HasPrefix(l.Owner, "ou_") || l.Thread == "" || *duration <= 0 {
 		return errors.New("请明确指定 -profile -app -owner -chat -thread 及正数时长")
 	}
 	base, err := config.Dir()
@@ -55,11 +63,20 @@ func run() error {
 	ctx, cancel := context.WithTimeout(ctx, *duration)
 	defer cancel()
 	if !*statusOnly {
-		if err = l.verify(ctx); err != nil {
+		if *private {
+			err = l.verifyProfile(ctx)
+		} else {
+			err = l.verify(ctx)
+		}
+		if err != nil {
 			return err
 		}
 	}
-	j, err := openJournal(filepath.Join(base, "duplex"), l.binding)
+	name := "duplex"
+	if *private {
+		name = "private"
+	}
+	j, err := openJournal(filepath.Join(base, name), l.binding)
 	if err != nil {
 		return err
 	}
@@ -104,6 +121,9 @@ func run() error {
 	}
 	if l.busIdleAtStart(ctx) {
 		defer l.stopBus()
+	}
+	if *private {
+		return servePrivate(ctx, *path, j, &l)
 	}
 	return serve(ctx, *path, j, &l)
 }

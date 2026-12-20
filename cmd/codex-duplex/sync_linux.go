@@ -23,6 +23,11 @@ type sender func(context.Context, string, string) error
 // Fetch newest first up to the last durable turn. Never replay a truncated
 // or reset history into a group if the checkpoint cannot be found.
 func (j *journal) changes(ctx context.Context, s session) ([]appserver.Turn, error) {
+	// A newly created private thread has no persisted rollout until the
+	// first turn is accepted. thread/turns/list rejects this empty thread.
+	if j.Private != nil && j.Cursor == "" && j.AwaitTurn == "" {
+		return nil, nil
+	}
 	var turns []appserver.Turn
 	cursor := ""
 	for n := 0; n < 100; n++ {
@@ -115,6 +120,14 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 			return nil
 		}
 		own := t.ID == j.AwaitTurn
+		if j.Private != nil && !own {
+			// Never forward other clients' messages, even inside a private thread.
+			j.Cursor = t.ID
+			if err := j.save(); err != nil {
+				return err
+			}
+			continue
+		}
 		text := []rune(render(t, own))
 		for n := 0; len(text) > 0; n++ {
 			size := min(len(text), 3000)

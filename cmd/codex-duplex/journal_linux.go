@@ -22,6 +22,7 @@ type snapshot struct {
 	Pending     string // written before turn/start, never automatically retried
 	AwaitTurn   string // acknowledged, waiting for terminal history
 	Interrupted string
+	Private     *privateHistory `json:",omitempty"`
 }
 type journal struct {
 	snapshot
