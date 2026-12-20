@@ -138,10 +138,23 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 		j.Initialized = true
 		return j.save()
 	}
+	if collecting && len(turns) == 0 && status == "active" {
+		if live, ok := s.(interface{ LiveText(string) string }); ok && live.LiveText(j.AwaitTurn) != "" {
+			return j.showProgress(ctx, s, appserver.Turn{ID: j.AwaitTurn, Status: "inProgress"}, false)
+		}
+	}
 	for _, t := range turns {
 		switch t.Status {
 		case "completed", "failed", "interrupted":
+			if collecting && j.Private.Delivery == nil {
+				if err := j.showProgress(ctx, s, t, true); err != nil {
+					return err
+				}
+			}
 		default:
+			if collecting {
+				return j.showProgress(ctx, s, t, false)
+			}
 			return nil
 		}
 		own := t.ID == j.AwaitTurn
@@ -185,6 +198,7 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 		if own {
 			j.AwaitTurn = ""
 			if j.Private != nil {
+				j.Private.Progress = progressCard{}
 				j.Private.Delivery = nil
 				j.Private.TaskStarted = 0
 				j.Private.StopRequested = false
@@ -213,12 +227,24 @@ func (j *journal) sync(ctx context.Context, s session, send sender) error {
 	if err := j.save(); err != nil {
 		return err
 	}
-	turn, err := s.Submit(ctx, msg.Text)
+	var turn string
+	if j.Private != nil && (len(j.Private.Files[msg.ID]) > 0 || j.Private.Selection.Model != "") {
+		provider, ok := s.(interface {
+			SubmitWith(context.Context, string, appserver.TurnOptions) (string, error)
+		})
+		if !ok {
+			return errors.New("当前连接不支持指定的输入")
+		}
+		turn, err = provider.SubmitWith(ctx, msg.Text, j.Private.options(msg.ID))
+	} else {
+		turn, err = s.Submit(ctx, msg.Text)
+	}
 	if err != nil || turn == "" {
 		return fmt.Errorf("提交结果未知，已冻结 %s，请核对会话，禁止自动重试", msg.ID)
 	}
 	j.AwaitTurn = turn
 	if j.Private != nil {
+		delete(j.Private.Files, msg.ID)
 		j.Private.TaskStarted = time.Now().Unix()
 		j.Private.StopRequested = false
 	}

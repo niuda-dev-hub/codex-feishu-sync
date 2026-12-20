@@ -67,6 +67,7 @@ func (j *journal) queueCommand(fields []string) string {
 			return "未找到这个排队任务。已提交的任务不能撤回，请用 /queue 查看最新列表。"
 		}
 		// Retain Seen so that a replay of the original event cannot revive it.
+		delete(h.Files, j.Queue[match].ID)
 		j.Queue = slices.Delete(j.Queue, match, match+1)
 		return "已撤回 " + target + "，不会提交给 Codex。"
 	default:

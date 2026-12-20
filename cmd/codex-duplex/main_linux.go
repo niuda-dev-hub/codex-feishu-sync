@@ -89,6 +89,9 @@ func run() error {
 		if j.Pending != *discard || len(j.Queue) == 0 || j.Queue[0].ID != *discard {
 			return errors.New("待核对消息 ID 不匹配")
 		}
+		if j.Private != nil {
+			delete(j.Private.Files, j.Pending)
+		}
 		j.Queue = j.Queue[1:]
 		j.Pending = ""
 		if err = j.save(); err != nil {
@@ -217,6 +220,13 @@ func serve(ctx context.Context, path string, j *journal, l *lark) error {
 func (j *journal) enqueue(req request) error {
 	if j.Seen[req.ID] {
 		return nil
+	}
+	if h := j.Private; h != nil && len(h.Staged) > 0 {
+		if h.Files == nil {
+			h.Files = map[string][]attachment{}
+		}
+		h.Files[req.ID] = h.Staged
+		h.Staged = nil
 	}
 	j.Seen[req.ID] = true
 	j.Queue = append(j.Queue, req)

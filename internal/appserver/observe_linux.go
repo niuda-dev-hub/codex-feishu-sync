@@ -106,7 +106,7 @@ func Observe(ctx context.Context, path, id string, emit func(ThreadSummary) erro
 		pending: make(map[string]chan rpcResult), done: make(chan struct{}),
 	}
 	changed := make(chan struct{}, 1)
-	go readObserver(ws, c, id, changed, nil)
+	go readObserver(ws, c, id, changed, nil, nil)
 	defer func() { c.Close(); <-c.done }()
 	call := func(method string, params any, out any) error {
 		req, stop := context.WithTimeout(ctx, 10*time.Second)
@@ -132,7 +132,7 @@ func Observe(ctx context.Context, path, id string, emit func(ThreadSummary) erro
 	return watchStatus(ctx, call, id, changed, c.done, emit)
 }
 
-func readObserver(ws *websocket.Conn, c *Client, id string, changed chan<- struct{}, book *approvalBook) {
+func readObserver(ws *websocket.Conn, c *Client, id string, changed chan<- struct{}, book *approvalBook, live *liveOutput) {
 	defer close(c.done)
 	for {
 		var msg rpcMessage
@@ -149,6 +149,7 @@ func readObserver(ws *websocket.Conn, c *Client, id string, changed chan<- struc
 		}
 		// The reader never responds. Only an opted-in shared client tracks approvals.
 		book.observe(msg)
+		live.observe(msg)
 		if id != "" && msg.Method == "thread/status/changed" && len(msg.ID) == 0 {
 			var p struct {
 				ThreadID string `json:"threadId"`

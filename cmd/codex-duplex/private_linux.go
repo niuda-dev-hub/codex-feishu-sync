@@ -19,6 +19,10 @@ const menuEvent = "application.bot.menu_v6"
 const helpText = `直接发文字即可继续当前对话。已有会话沿用原目录和权限，其他客户端可见，默认在原客户端审批。
 
 /menu　打开命令菜单
+/missed　检查近 24 小时漏收消息
+/discard　清空尚未提交的暂存附件
+/manage 编号　收藏、置顶或重命名
+/model　选择模型与推理强度
 /history　查看桌面、CLI 和飞书会话
 /search 关键词　搜索标题和工作目录
 /info 2　查看第 2 号会话摘要
@@ -39,6 +43,13 @@ const helpText = `直接发文字即可继续当前对话。已有会话沿用�
 
 type privateThread struct{ ID, Title, Cursor string }
 type privateHistory struct {
+	LastGap       string
+	Chat          string
+	Staged        []attachment
+	Files         map[string][]attachment
+	Prefs         map[string]preference
+	Selection     selection
+	Progress      progressCard
 	Paused        bool
 	TaskStarted   int64
 	StopRequested bool
@@ -67,7 +78,7 @@ func (l *lark) privateInput(m incoming, since int64) (request, bool) {
 		return request{"menu:" + m.EventID, command}, command != ""
 	}
 	ts, err := strconv.ParseInt(m.Created, 10, 64)
-	if err != nil || ts < since || m.Type != "im.message.receive_v1" || m.ChatType != "p2p" || m.SenderType != "user" || m.Sender != l.Owner || m.ID == "" {
+	if err != nil || ts < since || (m.AppID != "" && m.AppID != l.App) || m.Type != "im.message.receive_v1" || m.ChatType != "p2p" || m.SenderType != "user" || m.Sender != l.Owner || m.ID == "" {
 		return request{}, false
 	}
 	text := strings.TrimSpace(m.Content)
@@ -88,7 +99,13 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		return h.approvalCommand(fields), false
 	case "/queue", "/cancel", "/pause", "/resume":
 		return j.queueCommand(fields), false
+	case "/discard":
+		h.Staged = nil
+		return "已清空暂存附件，排队任务不变。", false
 	case "/new", "/use":
+		if len(h.Staged) > 0 {
+			return "有暂存附件，请先发送处理要求或 /discard 清空。", false
+		}
 		if j.Pending != "" || j.AwaitTurn != "" || j.Interrupted != "" || len(j.Queue) > 0 {
 			return "当前还有待处理任务，暂时无法切换。请查看 /status。", false
 		}
@@ -102,7 +119,11 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		if h.Current != 0 {
 			h.Threads[h.Current-1].Cursor = j.Cursor
 		}
+		if next == 0 {
+			h.Selection = selection{}
+		}
 		if next != h.Current {
+			h.Selection = selection{}
 			h.Approval.EnabledThread = ""
 			h.Previous = h.Current
 			h.HasPrevious = true
@@ -114,13 +135,13 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		}
 		j.Cursor = h.Threads[next-1].Cursor
 		if e, ok := h.shared(next); ok {
-			return fmt.Sprintf("已选中 %d · %s\n%s · %s\n%s\n消息会进入原会话，沿用原权限。运行中会排队，默认在原客户端审批。", next, h.Threads[next-1].Title, e.Source, stateLabel(e.Status), e.CWD), true
+			return fmt.Sprintf("已选中 %d · %s\n%s · %s\n%s\n消息会进入原会话，沿用原权限。运行中会排队，默认在原客户端审批。", next, h.label(next), e.Source, stateLabel(e.Status), e.CWD), true
 		}
-		return fmt.Sprintf("已切换至会话 %d · %s", next, h.Threads[next-1].Title), true
+		return fmt.Sprintf("已切换至会话 %d · %s", next, h.label(next)), true
 	case "/status":
 		name := "新对话"
 		if h.Current != 0 {
-			name = fmt.Sprintf("会话 %d · %s", h.Current, h.Threads[h.Current-1].Title)
+			name = fmt.Sprintf("会话 %d · %s", h.Current, h.label(h.Current))
 		}
 		state := "私聊队列空闲"
 		switch {
@@ -156,6 +177,12 @@ func (j *journal) privateCommand(text string) (string, bool) {
 		}
 		if h.Paused {
 			mode += "\n提交已暂停 · /resume 恢复"
+		}
+		if len(h.Staged) > 0 {
+			mode += fmt.Sprintf("\n已暂存 %d 个附件 · /discard 清空", len(h.Staged))
+		}
+		if h.Selection.Model != "" {
+			mode += "\n模型 · " + h.modelLabel()
 		}
 		if len(j.Queue) > 0 {
 			mode += "\n/queue 查看或撤回"
@@ -277,6 +304,10 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 	}
 	if writeCard != nil {
 		switch {
+		case d.lark != nil && (req.Text == "/missed" || strings.HasPrefix(req.Text, "/missed ") || callback && strings.HasPrefix(req.Text, "/restore ")):
+			card, reply, err = j.missedCard(ctx, d.lark, &next, req.Text, callback)
+		case optionsCommand(req.Text):
+			card, reply, err = j.optionsCard(ctx, d, &next, req.Text, callback)
 		case d.page != nil:
 			card, err = d.page.card(&next)
 		case panel:
@@ -343,6 +374,7 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 		j.Initialized = true
 	}
 	h := j.Private
+	j.progress = &progressWriter{write: l.writeCard}
 	desk := &approvalDesk{cards: map[*appserver.Approval]*approvalCard{}, write: l.writeCard}
 	// Retire any orphan cards on the first pass and retry failed edits.
 	defer func() {
@@ -362,7 +394,7 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 	}()
 	ctx, cancel := context.WithCancel(ctx)
 	inbox := make(chan incoming, 32)
-	d := &directory{path: path, list: appserver.Catalog}
+	d := &directory{lark: l, path: path, list: appserver.Catalog}
 	stopped := make(chan error, 3)
 	for _, key := range []string{"im.message.receive_v1", menuEvent, cardEvent} {
 		go func() { stopped <- l.consume(ctx, key, inbox) }()
@@ -380,6 +412,8 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 	defer timer.Stop()
 	maintenance := time.NewTicker(time.Minute)
 	defer maintenance.Stop()
+	checkGap := time.NewTimer(12 * time.Second)
+	defer checkGap.Stop()
 	since := time.Now().UnixMilli()
 	for {
 		if ctx.Err() != nil {
@@ -389,6 +423,21 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			return err
 		}
 		select {
+		case <-checkGap.C:
+			if j.AwaitTurn == "" && len(j.Queue) == 0 && (h.Chat != "" || h.Actions.MessageID != "") {
+				list, _, err := l.scanMissed(ctx, j, time.Now().Add(-10*time.Second))
+				if err != nil {
+					log.Print("私聊漏收检查未确认，可用 /missed 重试")
+				} else if len(list) > 0 && h.LastGap != list[0].ID {
+					h.LastGap = list[0].ID
+					if err := j.save(); err != nil {
+						return err
+					}
+					notifyPrivate(ctx, l, "gap:"+h.LastGap, "发现可能漏收的私聊消息。用 /missed 核对，未自动执行。")
+				}
+			}
+			checkGap.Reset(5 * time.Minute)
+			continue
 		case <-maintenance.C:
 			continue
 		case <-s.ApprovalUpdates():
@@ -443,6 +492,11 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 						continue
 					}
 				}
+			}
+			if handled, err := j.mediaInput(ctx, l, m, &req); err != nil {
+				return err
+			} else if handled {
+				continue
 			}
 			started := time.Now()
 			reset, err := j.receivePrivate(ctx, req, l.sendPrivate, d, l.writeCard, s)

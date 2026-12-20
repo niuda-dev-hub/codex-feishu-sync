@@ -25,6 +25,7 @@ type snapshot struct {
 	Private     *privateHistory `json:",omitempty"`
 }
 type journal struct {
+	progress *progressWriter
 	snapshot
 	dir    string
 	lock   *os.File

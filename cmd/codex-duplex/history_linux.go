@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ type historyRow struct {
 	Title, Source, CWD, State, Block string
 	Updated                          int64
 	Current                          bool
+	Pin, Favorite                    bool
 }
 type historyPage struct {
 	Rows               []historyRow
@@ -110,19 +112,27 @@ func (h *privateHistory) refresh(entries []appserver.Entry, group string) []hist
 		} else {
 			e.Source = "飞书"
 		}
-		rows = append(rows, historyRow{n, t.Title, e.Source, e.CWD, stateLabel(e.Status), unavailable(e, group), e.Updated, n == h.Current})
+		rows = append(rows, historyRow{n, t.Title, e.Source, e.CWD, stateLabel(e.Status), unavailable(e, group), e.Updated, n == h.Current, false, false})
 	}
 	for i, t := range h.Threads {
 		if _, shared := h.Shared[t.ID]; !shared && !seen[t.ID] {
 			rows = append(rows, historyRow{Number: i + 1, Title: t.Title, Source: "飞书", State: "本地记录", Current: h.Current == i+1})
 		}
 	}
+	for i := range rows {
+		r := &rows[i]
+		p := h.Prefs[h.Threads[r.Number-1].ID]
+		r.Title = h.label(r.Number)
+		r.Pin = p.Pin
+		r.Favorite = p.Favorite
+	}
+	sort.SliceStable(rows, func(i, k int) bool { return rows[i].Pin && !rows[k].Pin })
 	return rows
 }
 func makePage(rows []historyRow, filter, query string, page int) historyPage {
 	result := historyPage{Filter: filter, Query: query, Page: page}
 	for _, row := range rows {
-		if filter == "desktop" && row.Source != "Desktop" && row.Source != "vscode" || filter == "cli" && row.Source != "CLI" || filter == "private" && row.Source != "飞书" {
+		if filter == "favorites" && !row.Favorite || filter == "desktop" && row.Source != "Desktop" && row.Source != "vscode" || filter == "cli" && row.Source != "CLI" || filter == "private" && row.Source != "飞书" {
 			continue
 		}
 		if !strings.Contains(strings.ToLower(row.Title+" "+row.CWD), strings.ToLower(query)) {
@@ -166,6 +176,8 @@ func (p historyPage) text() string {
 }
 
 type directory struct {
+	lark       *lark
+	models     func(context.Context, string) ([]appserver.Model, error)
 	path       string
 	list       func(context.Context, string) ([]appserver.Entry, error)
 	page       *historyPage
@@ -230,7 +242,7 @@ func (d *directory) command(ctx context.Context, j *journal, text string) (strin
 		case "/history":
 			if len(f) > 1 {
 				switch f[1] {
-				case "all", "desktop", "cli", "private":
+				case "all", "desktop", "cli", "private", "favorites":
 					filter = f[1]
 				default:
 					page = n

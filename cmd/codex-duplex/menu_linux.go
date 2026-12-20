@@ -23,16 +23,19 @@ func (j *journal) menuStamp() string {
 	for i, r := range j.Queue {
 		ids[i] = r.ID
 	}
-	data, _ := json.Marshal([]any{h.Current, h.Previous, h.HasPrevious, h.Paused, h.StopRequested, h.Approval.EnabledThread, j.Pending, j.AwaitTurn, j.Interrupted, ids})
+	data, _ := json.Marshal([]any{h.Current, h.Selection, h.Prefs, h.Previous, h.HasPrevious, h.Paused, h.StopRequested, h.Approval.EnabledThread, j.Pending, j.AwaitTurn, j.Interrupted, ids})
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 func menuMutation(cmd string) bool {
+	if optionsCommand(cmd) {
+		return true
+	}
 	switch cmd {
 	case "/stop-confirm", "/pause", "/resume", "/approvals on", "/approvals off", "/back", "/new":
 		return true
 	}
-	return strings.HasPrefix(cmd, "/cancel ")
+	return strings.HasPrefix(cmd, "/cancel ") || strings.HasPrefix(cmd, "/restore ")
 }
 
 func (c *cardActions) confirm(label, cmd, tip string) component {
@@ -74,6 +77,9 @@ func (j *journal) panel(c *cardActions, cmd, reply string, canStop bool) (string
 		for _, r := range j.Queue[start:min(start+queuePageSize, len(j.Queue))] {
 			ref := queueRef(r.ID)
 			text := ref + "　" + clipped(r.Text, 42)
+			if n := len(h.Files[r.ID]); n > 0 {
+				text += fmt.Sprintf(" · %d 个附件", n)
+			}
 			if j.Pending == r.ID {
 				els = append(els, menuText(text+" · 结果未知，不能撤回"))
 				continue
@@ -140,6 +146,7 @@ func (j *journal) panel(c *cardActions, cmd, reply string, canStop bool) (string
 		els = append(els, menuText(status),
 			columns(c.button("历史会话", "/history", true), c.button("搜索会话", "/search", false), c.button("最近对话", "/recent", false)),
 			columns(c.button("会话状态", "/status", false), c.button("任务队列", "/queue", false), c.button("审批管理", "/approvals", false)))
+		els = append(els, columns(c.button("会话管理", "/manage", false), c.button("模型设置", "/model", false), c.button("漏收检查", "/missed", false)))
 		nav := []component{c.confirm("新对话", "/new", "下一条消息将进入新的独立只读会话。")}
 		if h.HasPrevious {
 			nav = append(nav, c.confirm("上一会话", "/back", "返回上一会话，可能沿用原工作目录和写入权限。"))

@@ -17,6 +17,7 @@ const cardEvent = "card.action.trigger"
 type component map[string]any
 
 type cardActions struct {
+	Rename        int
 	Until         int64
 	Commands      map[string]string
 	MessageID     string
@@ -64,9 +65,10 @@ func (p historyPage) card(actions *cardActions) (string, error) {
 	actions.Until = time.Now().Add(30 * time.Minute).Unix()
 	actions.Commands = map[string]string{}
 	actions.Stamp, actions.Search, actions.WatchTurn = "", "", ""
+	actions.Rename = 0
 	actions.Page, actions.Filter, actions.Query = p.Page, p.Filter, p.Query
-	labels := []string{"全部", "桌面", "CLI", "飞书"}
-	filters := []string{"all", "desktop", "cli", "private"}
+	labels := []string{"全部", "桌面", "CLI", "飞书", "收藏"}
+	filters := []string{"all", "desktop", "cli", "private", "favorites"}
 	var buttons []component
 	for i, f := range filters {
 		selected := p.Filter == f && p.Query == ""
@@ -91,6 +93,12 @@ func (p historyPage) card(actions *cardActions) (string, error) {
 			title["content"] = "当前 · " + title["content"].(string)
 		}
 		state := r.State
+		if r.Pin {
+			state = "置顶 · " + state
+		}
+		if r.Favorite {
+			state = "★ " + state
+		}
 		if r.Block != "" {
 			state = r.Block
 		}
@@ -136,6 +144,7 @@ func (p historyPage) card(actions *cardActions) (string, error) {
 func (c *cardActions) summaryCard(n int, text string, canEnter bool) (string, error) {
 	c.Commands = map[string]string{}
 	nav := []component{c.button("返回列表", fmt.Sprintf("/page %d", max(1, c.Page)), false)}
+	nav = append(nav, c.button("管理", fmt.Sprintf("/manage %d", n), false))
 	if canEnter {
 		nav = append(nav, c.button("进入会话", fmt.Sprintf("/use %d", n), true))
 	}
@@ -168,6 +177,9 @@ func (h *privateHistory) callback(l *lark, m incoming, since int64) (request, bo
 		if json.Unmarshal([]byte(m.FormValue), &form) != nil || strings.TrimSpace(form.Keyword) == "" {
 			return request{}, false
 		}
+		if a.Rename > 0 {
+			return request{"card:" + m.EventID, fmt.Sprintf("/rename %d %s", a.Rename, clipped(form.Keyword, 48))}, true
+		}
 		return request{"card:" + m.EventID, "/search " + clipped(form.Keyword, 80)}, true
 	}
 	var v struct {
@@ -175,6 +187,9 @@ func (h *privateHistory) callback(l *lark, m incoming, since int64) (request, bo
 	}
 	if json.Unmarshal([]byte(m.ActionValue), &v) != nil || v.Token == "" {
 		return request{}, false
+	}
+	if m.ID != "" && h.Progress.Message == m.ID && h.Progress.Token == v.Token {
+		return request{"card:" + m.EventID, "/status"}, true
 	}
 	if m.ID == "" || (h.Actions.MessageID != "" && m.ID != h.Actions.MessageID) {
 		return request{}, false

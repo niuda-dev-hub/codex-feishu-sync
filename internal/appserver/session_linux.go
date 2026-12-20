@@ -12,6 +12,7 @@ import (
 // Session is bound to one thread. Only shared sessions may answer an
 // explicitly tracked approval for their own acknowledged turn.
 type Session struct {
+	live       *liveOutput
 	client     *Client
 	id         string
 	changed    chan struct{}
@@ -46,6 +47,10 @@ func (s sessionSocket) Write(data []byte) (int, error) {
 	}
 	switch m.Method {
 	case "initialize", "initialized":
+	case "model/list":
+		if s.mode != catalogAccess {
+			return 0, ErrUnavailable
+		}
 	case "thread/list":
 		if s.mode != catalogAccess && s.mode != sharedAccess && s.mode != previewAccess {
 			return 0, errors.New("discovery unavailable")
@@ -96,7 +101,10 @@ func connect(ctx context.Context, path, id string, mode access) (*Session, error
 	if mode == sharedAccess {
 		s.approvals = newApprovalBook(id)
 	}
-	go readObserver(ws, c, id, s.changed, s.approvals)
+	if mode == sharedAccess || mode == privateAccess {
+		s.live = &liveOutput{}
+	}
+	go readObserver(ws, c, id, s.changed, s.approvals, s.live)
 	_, err = s.call(ctx, "initialize", map[string]any{"clientInfo": map[string]string{"name": "codex-feishu-duplex", "version": "0.2.0"}})
 	if err == nil {
 		err = c.Notify("initialized", map[string]any{})
@@ -163,25 +171,17 @@ func (s *Session) Page(ctx context.Context, cursor string) ([]Turn, string, erro
 	return page.Data, page.NextCursor, nil
 }
 func (s *Session) Submit(ctx context.Context, text string) (string, error) {
+	if s.private || s.approvals != nil {
+		return s.SubmitWith(ctx, text, TurnOptions{})
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	var id string
-	var err error
-	if s.private {
-		var raw json.RawMessage
-		raw, err = s.client.Call(ctx, "turn/start", map[string]any{
-			"threadId": s.id, "input": []map[string]string{{"type": "text", "text": text}},
-			"approvalPolicy": "never", "sandboxPolicy": map[string]any{"type": "readOnly", "networkAccess": false},
-		})
-		id = responseTurnID(raw)
-	} else {
-		id, err = s.client.StartTurn(ctx, s.id, text)
+	if s.id == "" || s.sharedCWD != "" {
+		return "", ErrUnavailable
 	}
+	id, err := s.client.StartTurn(ctx, s.id, text)
 	if err == nil && id == "" {
 		err = errors.New("missing turn acknowledgement")
-	}
-	if err == nil && (s.private || s.approvals != nil) {
-		s.submitted = id
 	}
 	return id, err
 }
