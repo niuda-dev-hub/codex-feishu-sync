@@ -22,15 +22,26 @@ type cardActions struct {
 	MessageID     string
 	Page          int
 	Filter, Query string
+	Tabs          map[string]string
+	UpdatedMS     int64
 }
 
 func (c *cardActions) button(label, cmd string, primary bool) component {
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	token := hex.EncodeToString(nonce[:])
-	// Each rendered view owns a fresh set of tokens. The private loop
-	// serializes updates, so queued clicks from the previous view cannot
-	// trigger another patch, even when the CLI delivers them late.
+	// Source tabs are safe navigation within this message. A client can
+	// still display an earlier revision after a successful patch. Never
+	// reuse tokens for thread selection, preview or page-relative actions.
+	if strings.HasPrefix(cmd, "/history ") {
+		if c.Tabs == nil {
+			c.Tabs = make(map[string]string)
+		}
+		if old := c.Tabs[cmd]; old != "" {
+			token = old
+		}
+		c.Tabs[cmd] = token
+	}
 	c.Commands[token] = cmd
 	style := "default"
 	if primary {
@@ -134,8 +145,17 @@ func renderCard(title, subtitle string, els []component) (string, error) {
 	return string(raw), err
 }
 
+// The event stream can carry microseconds despite the millisecond schema.
+func eventMillis(value string) (int64, error) {
+	ts, err := strconv.ParseInt(value, 10, 64)
+	if err == nil && ts >= 1_000_000_000_000_000 {
+		ts /= 1000
+	}
+	return ts, err
+}
+
 func (h *privateHistory) callback(l *lark, m incoming, since int64) (request, bool) {
-	ts, err := strconv.ParseInt(m.Timestamp, 10, 64)
+	ts, err := eventMillis(m.Timestamp)
 	if err != nil || ts < since || m.Type != cardEvent || m.EventID == "" || m.CardOperator == "" || m.CardOperator != l.Owner || m.ActionTag != "button" {
 		return request{}, false
 	}
@@ -149,10 +169,20 @@ func (h *privateHistory) callback(l *lark, m incoming, since int64) (request, bo
 		return request{}, false
 	}
 	cmd := h.Actions.Commands[v.Token]
+	if cmd == "" && m.ID == h.Actions.MessageID {
+		for action, token := range h.Actions.Tabs {
+			if token == v.Token && strings.HasPrefix(action, "/history ") {
+				cmd = action
+				break
+			}
+		}
+	}
 	if cmd == "" || h.Actions.Until < time.Now().Unix() {
 		return request{}, false
 	}
-	if h.Actions.Page == 1 && h.Actions.Query == "" && cmd == "/history "+h.Actions.Filter {
+	// Suppress duplicate clicks made before the previous update finished.
+	// A new click from an earlier displayed revision must still work.
+	if ts < h.Actions.UpdatedMS {
 		return request{}, false
 	}
 	h.Actions.MessageID = m.ID

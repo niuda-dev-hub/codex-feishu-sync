@@ -195,7 +195,7 @@ func TestOneHistoryMessage(t *testing.T) {
 			if action != cmd {
 				continue
 			}
-			m := incoming{ID: "om_test", Type: cardEvent, Timestamp: "10", EventID: fmt.Sprint(seq), ActionTag: "button", CardOperator: "owner", ActionValue: fmt.Sprintf(`{"history_action":"%s"}`, tok)}
+			m := incoming{ID: "om_test", Type: cardEvent, Timestamp: fmt.Sprint(time.Now().UnixMicro()), EventID: fmt.Sprint(seq), ActionTag: "button", CardOperator: "owner", ActionValue: fmt.Sprintf(`{"history_action":"%s"}`, tok)}
 			req, ok := j.Private.callback(&l, m, 1)
 			if !ok {
 				t.Fatal("rejected", cmd)
@@ -215,8 +215,8 @@ func TestOneHistoryMessage(t *testing.T) {
 			t.Fatal("queued action replayed", cmd)
 		}
 	}
-	if j.Private.Actions.Commands[tok] != "" {
-		t.Fatal("old tab remains active")
+	if j.Private.Actions.Commands[tok] != "/history cli" {
+		t.Fatal("lost stable navigation")
 	}
 	if reads != 1 {
 		t.Fatal("unexpected index read", reads)
@@ -247,5 +247,41 @@ func TestOneHistoryMessage(t *testing.T) {
 	run(request{"menu:3", "/history"})
 	if creates != 2 {
 		t.Fatal("no recovery")
+	}
+}
+
+func TestReturnToAllFromStaleDesktopCard(t *testing.T) {
+	l := lark{binding: binding{Owner: "owner"}}
+	h := privateHistory{Actions: cardActions{MessageID: "om_card"}}
+	page := historyPage{Filter: "desktop", Page: 1, Pages: 3, Rows: []historyRow{{Number: 5}}}
+	if _, err := page.card(&h.Actions); err != nil {
+		t.Fatal(err)
+	}
+	prev := h.Actions.Commands
+	page.Page = 2
+	if _, err := page.card(&h.Actions); err != nil {
+		t.Fatal(err)
+	}
+	h.Actions.UpdatedMS = 1797737999000
+	for tok, action := range prev {
+		m := incoming{ID: "om_card", Type: cardEvent, Timestamp: "1797737998999999", EventID: "test", ActionTag: "button", CardOperator: "owner", ActionValue: fmt.Sprintf(`{"history_action":"%s"}`, tok)}
+		if _, ok := h.callback(&l, m, 1); ok {
+			t.Fatalf("queued click %s", action)
+		}
+		for _, ts := range []string{"1797738000000", "1797738000000000"} {
+			m.Timestamp = ts
+			req, ok := h.callback(&l, m, 1)
+			if strings.HasPrefix(action, "/history ") {
+				if !ok || req.Text != action {
+					t.Fatalf("lost %s", action)
+				}
+			} else if ok {
+				t.Fatal("stale selection accepted")
+			}
+		}
+		m.ID = "other"
+		if _, ok := h.callback(&l, m, 1); ok {
+			t.Fatal("wrong card")
+		}
 	}
 }

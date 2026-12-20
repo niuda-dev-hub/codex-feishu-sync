@@ -47,7 +47,7 @@ func (l *lark) privateInput(m incoming, since int64) (request, bool) {
 		return request{}, false
 	}
 	if m.Type == menuEvent {
-		ts, err := strconv.ParseInt(m.Timestamp, 10, 64)
+		ts, err := eventMillis(m.Timestamp)
 		if err != nil || ts < since || m.AppID != l.App || m.Operator != l.Owner || m.EventID == "" {
 			return request{}, false
 		}
@@ -181,6 +181,7 @@ func (j *journal) receivePrivate(ctx context.Context, req request, send sender, 
 		id, err := writeCard(ctx, fmt.Sprintf("%x", key[:16]), next.MessageID, card)
 		if err == nil {
 			next.MessageID = id
+			next.UpdatedMS = time.Now().UnixMilli()
 			h.Actions = next
 			if err := j.save(); err != nil {
 				return false, err
@@ -286,7 +287,7 @@ func servePrivate(ctx context.Context, path string, j *journal, l *lark) error {
 			started := time.Now()
 			reset, err := j.receivePrivate(ctx, req, l.sendPrivate, d, l.writeCard)
 			if m.Type == cardEvent {
-				ts, _ := strconv.ParseInt(m.Timestamp, 10, 64)
+				ts, _ := eventMillis(m.Timestamp)
 				log.Printf("卡片回调到处理 %dms，处理耗时 %dms", started.UnixMilli()-ts, time.Since(started).Milliseconds())
 			}
 			if err != nil {
